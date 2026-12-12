@@ -12,11 +12,11 @@ Assurez-vous que ces fichiers sont bien présents dans le dépôt GitHub :
 - `app/google-services.json` (contenant le client `com.aistudio.xauscalp.vkmzqp`)
 - `app/src/main/res/values/firebase_applet_config.xml` (clé reCAPTCHA App Check pour les builds Release)
 - `debug.keystore.base64`
-- `.github/workflows/build-apk.yml`
+- `.github/workflows/build.yml`
 
 ## Compiler l'APK sur GitHub Actions
 
-Le workflow `.github/workflows/build-apk.yml` se lance automatiquement à chaque `push` sur `main`/`master` (ou manuellement depuis l'onglet **Actions** > **Build Android APK** > **Run workflow**).
+Le workflow `.github/workflows/build.yml` se lance automatiquement à chaque `push` sur `main`/`master` (ou manuellement depuis l'onglet **Actions** > **Build Android APK** > **Run workflow**).
 
 ### 1. APK Debug (`AurumX-debug-apk`)
 Généré automatiquement sans configuration supplémentaire.  
