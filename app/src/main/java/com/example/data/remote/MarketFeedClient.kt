@@ -168,6 +168,11 @@ class MarketFeedClient {
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
+                    val errMsg = if (response.code == 429) {
+                        "HTTP 429 (limite de requêtes atteinte — réessayez dans quelques minutes)"
+                    } else {
+                        "HTTP ${response.code}"
+                    }
                     return@withContext CalendarFetchResult(
                         events = emptyList(),
                         health = SourceHealth(
@@ -178,7 +183,7 @@ class MarketFeedClient {
                             availability = SourceAvailability.UNAVAILABLE,
                             itemCount = 0,
                             lastCheckedEpochMs = now,
-                            errorMessage = "HTTP ${response.code}"
+                            errorMessage = errMsg
                         )
                     )
                 }

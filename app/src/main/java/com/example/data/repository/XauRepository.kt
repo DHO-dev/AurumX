@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.map
 
 private const val TAG = "XauRepository"
 private const val SYNTHESIS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 min cache to limit AI API costs
+private const val CALENDAR_CACHE_TTL_MS = 15 * 60 * 1000L // 15 min cache to prevent HTTP 429 on FairEconomy
 private const val MAX_NEW_ARTICLES_PER_BATCH = 8
 private const val ARTICLE_RETENTION_MS = 48 * 60 * 60 * 1000L
 
@@ -124,13 +125,28 @@ class XauRepository(
                     )
                 }
 
+            val calSrc = NewsSourceCatalog.calendarSource
+            val cachedCalendarSnapshot = dao.getCalendarEventsSnapshot()
+            val cachedCalHealth = dao.getSourceHealthById(calSrc.id)?.toDomain()
+            val calendarCacheFresh = cachedCalHealth != null &&
+                cachedCalHealth.availability == SourceAvailability.ONLINE &&
+                cachedCalendarSnapshot.isNotEmpty() &&
+                (now - cachedCalHealth.lastCheckedEpochMs) < CALENDAR_CACHE_TTL_MS
+
             val (newsResults, calendarResult, quoteResult) = coroutineScope {
                 val newsDeferred = enabledNewsSources.map { src ->
                     async { feedClient.fetchNewsSource(src) }
                 }
                 val calDeferred = async {
-                    if (NewsSourceCatalog.calendarSource.id in disabledIds) null
-                    else feedClient.fetchEconomicCalendar()
+                    if (calSrc.id in disabledIds) null
+                    else if (calendarCacheFresh) {
+                        com.example.data.remote.CalendarFetchResult(
+                            events = cachedCalendarSnapshot.map { it.toDomain() },
+                            health = cachedCalHealth!!
+                        )
+                    } else {
+                        feedClient.fetchEconomicCalendar()
+                    }
                 }
                 val quoteDeferred = async {
                     if (NewsSourceCatalog.goldQuoteSource.id in disabledIds) null

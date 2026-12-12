@@ -142,6 +142,14 @@ fun CalendarScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (onlyUpcoming && uiState.calendarEvents.isNotEmpty()) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { onlyUpcoming = false },
+                            modifier = Modifier.testTag("calendar_show_past_button")
+                        ) {
+                            Text("Voir les événements de la semaine (${uiState.calendarEvents.size})")
+                        }
+                    }
                 }
             }
         } else {
