@@ -1,0 +1,6 @@
+{
+  "name": "AurumX",
+  "description": "Analyse fondamentale en temps réel et biais macro IA dédiés au scalping sur l'or (XAUUSD).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

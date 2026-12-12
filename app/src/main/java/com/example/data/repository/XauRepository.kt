@@ -1,0 +1,407 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import com.example.ai.AnalyzedArticleOutput
+import com.example.ai.XauFundamentalAnalyzer
+import com.example.data.local.ArticleEntity
+import com.example.data.local.AurumDatabase
+import com.example.data.local.CalendarEventEntity
+import com.example.data.local.SessionSynthesisEntity
+import com.example.data.local.SettingsStore
+import com.example.data.local.SourceHealthEntity
+import com.example.data.local.UserSettings
+import com.example.data.remote.MarketFeedClient
+import com.example.data.remote.RssFeedParser
+import com.example.model.DirectionalBias
+import com.example.model.EconomicEvent
+import com.example.model.GoldSpotQuote
+import com.example.model.NewsArticle
+import com.example.model.NewsSourceCatalog
+import com.example.model.RawNewsItem
+import com.example.model.ScalpingHorizon
+import com.example.model.SessionSynthesis
+import com.example.model.SourceAvailability
+import com.example.model.SourceHealth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private const val TAG = "XauRepository"
+private const val SYNTHESIS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 min cache to limit AI API costs
+private const val MAX_NEW_ARTICLES_PER_BATCH = 8
+private const val ARTICLE_RETENTION_MS = 48 * 60 * 60 * 1000L
+
+sealed interface SyncProgress {
+    data object Idle : SyncProgress
+    data object FetchingFeeds : SyncProgress
+    data class AnalyzingAi(val count: Int) : SyncProgress
+    data object SynthesizingSession : SyncProgress
+}
+
+data class RefreshOutcome(
+    val newArticlesAnalyzed: Int,
+    val aiErrorMessage: String? = null,
+    val networkWarning: String? = null
+)
+
+class XauRepository(
+    private val context: Context,
+    private val database: AurumDatabase,
+    private val feedClient: MarketFeedClient,
+    private val analyzer: XauFundamentalAnalyzer,
+    val settingsStore: SettingsStore
+) {
+    private val dao = database.aurumDao()
+
+    val articles: Flow<List<NewsArticle>> = dao.observeArticles()
+        .map { list -> list.map { it.toDomain() } }
+
+    val calendarEvents: Flow<List<EconomicEvent>> = dao.observeCalendarEvents()
+        .map { list -> list.map { it.toDomain() } }
+
+    val sourceHealth: Flow<List<SourceHealth>> = dao.observeSourceHealth()
+        .map { list -> list.map { it.toDomain() } }
+
+    val sessionSynthesis: Flow<SessionSynthesis?> = dao.observeSessionSynthesis()
+        .map { it?.toDomain() }
+
+    val settings: Flow<UserSettings> = settingsStore.settings
+
+    private val _goldQuote = MutableStateFlow<GoldSpotQuote?>(null)
+    val goldQuote: StateFlow<GoldSpotQuote?> = _goldQuote.asStateFlow()
+
+    private val _syncProgress = MutableStateFlow<SyncProgress>(SyncProgress.Idle)
+    val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
+
+    fun observeArticle(id: String): Flow<NewsArticle?> =
+        dao.observeArticleById(id).map { it?.toDomain() }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    suspend fun refreshAll(forceReanalyzeSynthesis: Boolean = false): RefreshOutcome {
+        if (!isNetworkAvailable()) {
+            return RefreshOutcome(
+                newArticlesAnalyzed = 0,
+                networkWarning = "Aucune connexion réseau détectée. Affichage du cache local uniquement."
+            )
+        }
+
+        val currentSettings = settingsStore.settings.first()
+        val now = System.currentTimeMillis()
+        _syncProgress.value = SyncProgress.FetchingFeeds
+
+        return try {
+            val disabledIds = currentSettings.disabledSourceIds
+            val enabledNewsSources = NewsSourceCatalog.rssNewsSources.filterNot { it.id in disabledIds }
+            val disabledHealth = NewsSourceCatalog.rssNewsSources
+                .filter { it.id in disabledIds }
+                .map {
+                    SourceHealth(
+                        sourceId = it.id,
+                        sourceName = it.name,
+                        domain = it.domain,
+                        category = it.category,
+                        availability = SourceAvailability.DISABLED,
+                        itemCount = 0,
+                        lastCheckedEpochMs = now,
+                        errorMessage = "Désactivée par l'utilisateur"
+                    )
+                }
+
+            val (newsResults, calendarResult, quoteResult) = coroutineScope {
+                val newsDeferred = enabledNewsSources.map { src ->
+                    async { feedClient.fetchNewsSource(src) }
+                }
+                val calDeferred = async {
+                    if (NewsSourceCatalog.calendarSource.id in disabledIds) null
+                    else feedClient.fetchEconomicCalendar()
+                }
+                val quoteDeferred = async {
+                    if (NewsSourceCatalog.goldQuoteSource.id in disabledIds) null
+                    else feedClient.fetchGoldReferenceQuote()
+                }
+                Triple(newsDeferred.awaitAll(), calDeferred.await(), quoteDeferred.await())
+            }
+
+            // Update live gold quote (never invented if null)
+            _goldQuote.value = quoteResult?.quote
+
+            // Persist transparent source health
+            val allHealth = buildList {
+                addAll(newsResults.map { it.health })
+                addAll(disabledHealth)
+                if (calendarResult != null) {
+                    add(calendarResult.health)
+                } else {
+                    val calSrc = NewsSourceCatalog.calendarSource
+                    add(
+                        SourceHealth(
+                            sourceId = calSrc.id,
+                            sourceName = calSrc.name,
+                            domain = calSrc.domain,
+                            category = calSrc.category,
+                            availability = SourceAvailability.DISABLED,
+                            itemCount = 0,
+                            lastCheckedEpochMs = now
+                        )
+                    )
+                }
+                if (quoteResult != null) {
+                    add(quoteResult.health)
+                } else {
+                    val qSrc = NewsSourceCatalog.goldQuoteSource
+                    add(
+                        SourceHealth(
+                            sourceId = qSrc.id,
+                            sourceName = qSrc.name,
+                            domain = qSrc.domain,
+                            category = qSrc.category,
+                            availability = SourceAvailability.DISABLED,
+                            itemCount = 0,
+                            lastCheckedEpochMs = now
+                        )
+                    )
+                }
+            }
+            dao.upsertSourceHealth(allHealth.map { SourceHealthEntity.fromDomain(it) })
+
+            if (calendarResult != null && calendarResult.health.availability == SourceAvailability.ONLINE) {
+                dao.clearCalendarEvents()
+                dao.upsertCalendarEvents(calendarResult.events.map { CalendarEventEntity.fromDomain(it) })
+            }
+
+            // Deduplicate and merge raw articles against Room cache
+            val rawItems = newsResults
+                .flatMap { it.items }
+                .distinctBy { it.id }
+                .sortedByDescending { it.publishedAtEpochMs }
+                .take(40)
+
+            val existingMap = if (rawItems.isNotEmpty()) {
+                dao.getArticlesByIds(rawItems.map { it.id }).associateBy { it.id }
+            } else {
+                emptyMap()
+            }
+
+            val unanalyzedItems = rawItems.filter { item ->
+                val cached = existingMap[item.id]
+                cached == null || !cached.isAnalyzed
+            }.take(MAX_NEW_ARTICLES_PER_BATCH)
+
+            var aiError: String? = null
+            var analyzedCount = 0
+
+            // Persist newly discovered raw items immediately so nothing is lost even if AI fails
+            val initialToPersist = rawItems.mapNotNull { item ->
+                if (existingMap.containsKey(item.id)) null
+                else ArticleEntity.fromDomain(
+                    NewsArticle(
+                        id = item.id,
+                        title = item.title,
+                        rawSnippet = item.snippet,
+                        sourceId = item.sourceId,
+                        sourceName = item.sourceName,
+                        url = item.url,
+                        publishedAtEpochMs = item.publishedAtEpochMs,
+                        fetchedAtEpochMs = now,
+                        summaryFr = item.snippet.ifBlank { item.title },
+                        bias = DirectionalBias.NEUTRE,
+                        conviction = 0,
+                        economicReasonFr = "En attente d'analyse fondamentale IA.",
+                        horizon = ScalpingHorizon.INTRADAY,
+                        macroFactors = emptyList(),
+                        impactScore = 3,
+                        isAnalyzed = false
+                    )
+                )
+            }
+            if (initialToPersist.isNotEmpty()) {
+                dao.upsertArticles(initialToPersist)
+            }
+
+            // Analyze only new/unanalyzed articles to save API costs
+            if (unanalyzedItems.isNotEmpty()) {
+                _syncProgress.value = SyncProgress.AnalyzingAi(unanalyzedItems.size)
+                try {
+                    val aiResults = analyzer.analyzeBatch(unanalyzedItems)
+                    val resultById = aiResults.associateBy { it.id }
+                    val analyzedEntities = unanalyzedItems.map { raw ->
+                        val analysis = resultById[raw.id]
+                        if (analysis != null) {
+                            analyzedCount++
+                            toAnalyzedEntity(raw, analysis, now)
+                        } else {
+                            ArticleEntity.fromDomain(
+                                NewsArticle(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    rawSnippet = raw.snippet,
+                                    sourceId = raw.sourceId,
+                                    sourceName = raw.sourceName,
+                                    url = raw.url,
+                                    publishedAtEpochMs = raw.publishedAtEpochMs,
+                                    fetchedAtEpochMs = now,
+                                    summaryFr = raw.snippet.ifBlank { raw.title },
+                                    bias = DirectionalBias.NEUTRE,
+                                    conviction = 0,
+                                    economicReasonFr = "Réponse IA absente pour cet article.",
+                                    horizon = ScalpingHorizon.INTRADAY,
+                                    macroFactors = emptyList(),
+                                    impactScore = 3,
+                                    isAnalyzed = false,
+                                    analysisError = "Non retourné par le modèle"
+                                )
+                            )
+                        }
+                    }
+                    dao.upsertArticles(analyzedEntities)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "AI batch analysis failed", e)
+                    aiError = "Analyse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
+                    val failedEntities = unanalyzedItems.map { raw ->
+                        ArticleEntity.fromDomain(
+                            NewsArticle(
+                                id = raw.id,
+                                title = raw.title,
+                                rawSnippet = raw.snippet,
+                                sourceId = raw.sourceId,
+                                sourceName = raw.sourceName,
+                                url = raw.url,
+                                publishedAtEpochMs = raw.publishedAtEpochMs,
+                                fetchedAtEpochMs = now,
+                                summaryFr = raw.snippet.ifBlank { raw.title },
+                                bias = DirectionalBias.NEUTRE,
+                                conviction = 0,
+                                economicReasonFr = "Analyse IA en échec — relancez pour réessayer.",
+                                horizon = ScalpingHorizon.INTRADAY,
+                                macroFactors = emptyList(),
+                                impactScore = 3,
+                                isAnalyzed = false,
+                                analysisError = e.localizedMessage ?: "Erreur IA"
+                            )
+                        )
+                    }
+                    dao.upsertArticles(failedEntities)
+                }
+            }
+
+            // Recompute global synthesis only if cache expired, sourceHash changed, or forced
+            val recentArticles = dao.getRecentArticlesSnapshot().map { it.toDomain() }
+            val analyzedArticles = recentArticles.filter { it.isAnalyzed }
+            val cachedEvents = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+
+            if (analyzedArticles.isNotEmpty() && aiError == null) {
+                val sourceHash = RssFeedParser.stableId(
+                    analyzedArticles.take(12).joinToString("|") { it.id } +
+                        "#" +
+                        cachedEvents.take(5).joinToString("|") { it.id }
+                )
+                val cachedSynthesis = dao.getSessionSynthesisSnapshot()
+                val cacheValid = cachedSynthesis != null &&
+                    cachedSynthesis.sourceHash == sourceHash &&
+                    (now - cachedSynthesis.generatedAtEpochMs) < SYNTHESIS_CACHE_TTL_MS
+
+                if (forceReanalyzeSynthesis || !cacheValid) {
+                    _syncProgress.value = SyncProgress.SynthesizingSession
+                    try {
+                        val synthesis = analyzer.synthesizeSession(
+                            articles = analyzedArticles,
+                            upcomingEvents = cachedEvents,
+                            sourceHash = sourceHash
+                        )
+                        dao.upsertSessionSynthesis(SessionSynthesisEntity.fromDomain(synthesis))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Session synthesis failed", e)
+                        aiError = "Synthèse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
+                    }
+                }
+            }
+
+            dao.pruneOldArticles(now - ARTICLE_RETENTION_MS)
+            RefreshOutcome(newArticlesAnalyzed = analyzedCount, aiErrorMessage = aiError)
+        } finally {
+            _syncProgress.value = SyncProgress.Idle
+        }
+    }
+
+    suspend fun analyzeSingleArticle(article: NewsArticle): String? {
+        if (!isNetworkAvailable()) return "Connexion réseau requise pour l'analyse IA."
+        _syncProgress.value = SyncProgress.AnalyzingAi(1)
+        return try {
+            val raw = RawNewsItem(
+                id = article.id,
+                title = article.title,
+                snippet = article.rawSnippet,
+                sourceId = article.sourceId,
+                sourceName = article.sourceName,
+                url = article.url,
+                publishedAtEpochMs = article.publishedAtEpochMs
+            )
+            val result = analyzer.analyzeBatch(listOf(raw)).firstOrNull()
+                ?: return "Aucune analyse retournée par le modèle."
+            dao.upsertArticles(listOf(toAnalyzedEntity(raw, result, System.currentTimeMillis())))
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Single article analysis failed", e)
+            e.localizedMessage ?: "Erreur d'analyse IA"
+        } finally {
+            _syncProgress.value = SyncProgress.Idle
+        }
+    }
+
+    suspend fun clearLocalCache() {
+        dao.clearArticles()
+        dao.clearCalendarEvents()
+        dao.clearSynthesis()
+    }
+
+    private fun toAnalyzedEntity(
+        raw: RawNewsItem,
+        output: AnalyzedArticleOutput,
+        fetchedAtEpochMs: Long
+    ): ArticleEntity {
+        return ArticleEntity.fromDomain(
+            NewsArticle(
+                id = raw.id,
+                title = raw.title,
+                rawSnippet = raw.snippet,
+                sourceId = raw.sourceId,
+                sourceName = raw.sourceName,
+                url = raw.url,
+                publishedAtEpochMs = raw.publishedAtEpochMs,
+                fetchedAtEpochMs = fetchedAtEpochMs,
+                summaryFr = output.summaryFr.ifBlank { raw.title },
+                bias = output.bias,
+                conviction = output.conviction,
+                economicReasonFr = output.economicReasonFr,
+                horizon = output.horizon,
+                macroFactors = output.macroFactors,
+                impactScore = output.impactScore,
+                isAnalyzed = true,
+                analysisError = null
+            )
+        )
+    }
+}

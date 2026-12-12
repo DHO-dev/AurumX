@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">AurumX</string>
+    <string name="app_subtitle_xau">XAUUSD • TERMINAL FONDAMENTAL IA</string>
+    <string name="disclaimer_compact">Aide à l\'analyse fondamentale uniquement — Pas un conseil financier. Le trading sur XAUUSD comporte un risque élevé de perte en capital.</string>
+    <string name="disclaimer_full">Avertissement important : AurumX est un outil d\'aide à l\'analyse fondamentale destiné aux traders sur l\'or (XAUUSD). Les synthèses, biais directionnels et niveaux de conviction générés par l\'IA sont purement informatifs et ne constituent en aucun cas un conseil en investissement, une recommandation d\'achat/vente ou une sollicitation financière. Le trading avec effet de levier comporte un risque élevé de perte rapide en capital. Aucune donnée de marché n\'est inventée : toute source indisponible est signalée explicitement.</string>
+    <string name="nav_dashboard">Synthèse</string>
+    <string name="nav_news">Flux News</string>
+    <string name="nav_calendar">Calendrier</string>
+    <string name="nav_sources">Sources</string>
+    <string name="action_refresh">Actualiser</string>
+    <string name="action_reanalyze">Réanalyser IA</string>
+    <string name="action_back">Retour</string>
+    <string name="action_open_source">Lire la source</string>
+    <string name="status_analyzing">Analyse IA en cours…</string>
+    <string name="status_fetching">Collecte des flux en cours…</string>
+    <string name="error_no_network">Aucune connexion réseau détectée. Impossible d\'actualiser les flux XAUUSD.</string>
+    <string name="empty_news_title">Aucune actualité XAUUSD disponible</string>
+    <string name="empty_news_body">Appuyez sur Actualiser pour collecter les flux financiers en direct ou vérifiez vos sources.</string>
+    <string name="empty_calendar_title">Aucun événement macro à venir</string>
+    <string name="empty_calendar_body">Le calendrier économique filtré XAUUSD (USD et banques centrales) apparaîtra ici après synchronisation.</string>
+</resources>
