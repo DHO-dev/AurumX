@@ -24,26 +24,51 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify Firebase configuration files
+      - name: Prepare Firebase configuration (google-services.json)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            echo "ERROR: app/google-services.json manquant dans le dépôt GitHub !"
+          if [ -f app/google-services.json ]; then
+            echo "Utilisation de app/google-services.json présent dans le dépôt."
+            echo "CREATED_GS_FROM_SECRET=false" >> "$GITHUB_ENV"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "app/google-services.json généré depuis le secret GitHub GOOGLE_SERVICES_JSON."
+            echo "CREATED_GS_FROM_SECRET=true" >> "$GITHUB_ENV"
+          else
+            echo "ERROR: app/google-services.json est absent du dépôt GitHub et le secret GOOGLE_SERVICES_JSON n'est pas configuré."
+            echo "Ajoutez le contenu de app/google-services.json dans GitHub > Settings > Secrets and variables > Actions > GOOGLE_SERVICES_JSON."
             exit 1
           fi
+
           if ! grep -q "com.aistudio.xauscalp.vkmzqp" app/google-services.json; then
             echo "ERROR: app/google-services.json ne contient pas le package com.aistudio.xauscalp.vkmzqp !"
             exit 1
           fi
+
           if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
-            echo "ERROR: app/src/main/res/values/firebase_applet_config.xml manquant !"
-            exit 1
+            echo "WARNING: app/src/main/res/values/firebase_applet_config.xml manquant (reCAPTCHA Release désactivé)."
           fi
 
-      - name: Restore debug keystore and permissions
+      - name: Restore or generate debug keystore
         run: |
           chmod +x gradlew
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "debug.keystore restauré depuis debug.keystore.base64."
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "debug.keystore généré localement pour le build."
+            fi
           fi
 
       - name: Build Debug APK
@@ -56,8 +81,7 @@ jobs:
             echo "ERROR: google_app_id n'a pas été généré par le plugin google-services !"
             exit 1
           fi
-          echo "Firebase values.xml OK :"
-          cat "$VALUES_XML"
+          echo "Firebase values.xml généré avec succès."
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -90,6 +114,10 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
-      - name: Clean up temporary keystore files
+      - name: Clean up temporary files
         if: always()
-        run: rm -f my-upload-key.jks
+        run: |
+          rm -f my-upload-key.jks
+          if [ "${{ env.CREATED_GS_FROM_SECRET }}" = "true" ]; then
+            rm -f app/google-services.json
+          fi

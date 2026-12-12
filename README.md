@@ -6,12 +6,15 @@ Application Android (Kotlin + Jetpack Compose + Material 3) dédiée exclusiveme
 - Analyse fondamentale structurée par IA via **Firebase AI Logic** (`gemini-4-hydrogen` avec repli automatique sur `gemini-3.5-flash-lite`) : résumé court, biais (`HAUSSIER`, `BAISSIER`, `NEUTRE`), conviction, raison économique, horizon scalping et facteurs macroéconomiques.
 - Transparence totale : état de chaque source affiché en temps réel, aucune donnée de marché inventée, et avertissement permanent qu'il s'agit d'une aide à l'analyse (pas d'un conseil financier).
 
-## Contenu requis pour GitHub
+## Configuration requise sur GitHub
 
-Assurez-vous que ces fichiers sont bien présents dans le dépôt GitHub :
-- `app/google-services.json` (contenant le client `com.aistudio.xauscalp.vkmzqp`)
+Lors d'un envoi vers GitHub depuis AI Studio, `app/google-services.json` peut être omis automatiquement.
+
+- **Méthode recommandée (via Secret GitHub)** : ouvrez `app/google-services.json` dans AI Studio, copiez son contenu, puis sur GitHub allez dans **Settings > Secrets and variables > Actions > New repository secret** et créez le secret **`GOOGLE_SERVICES_JSON`**.
+- **Alternative** : ajoutez directement le fichier `app/google-services.json` (contenant le client `com.aistudio.xauscalp.vkmzqp`) dans votre dépôt GitHub s'il est privé.
+
+Vérifiez aussi la présence de :
 - `app/src/main/res/values/firebase_applet_config.xml` (clé reCAPTCHA App Check pour les builds Release)
-- `debug.keystore.base64`
 - `.github/workflows/build.yml`
 
 ## Compiler l'APK sur GitHub Actions
