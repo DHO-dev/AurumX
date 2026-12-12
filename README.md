@@ -21,22 +21,17 @@ Vérifiez aussi la présence de :
 
 Le workflow `.github/workflows/build.yml` se lance automatiquement à chaque `push` sur `main`/`master` (ou manuellement depuis l'onglet **Actions** > **Build Android APK** > **Run workflow**).
 
-### 1. APK Debug (`AurumX-debug-apk`)
-Généré automatiquement sans configuration supplémentaire.  
-*(Note : pour les appels IA sur un téléphone physique en dehors de l'émulateur AI Studio, utilisez l'APK Release ci-dessous afin que Firebase App Check valide la session via reCAPTCHA.)*
+### 1. APK Release (`AurumX-release-apk`) — À installer sur téléphone physique
+Ce build utilise **reCAPTCHA App Check** (`RecaptchaAppCheckProviderFactory`) et fonctionne directement sur votre téléphone physique.
+Le workflow génère automatiquement `AurumX-release-apk` (avec un keystore de test temporaire si aucun secret de signature n'est configuré).
 
-### 2. APK Release signé (`AurumX-release-apk`) — Recommandé pour téléphone physique
-Dans `app/build.gradle.kts`, la configuration Release attend l'alias `upload`. Pour activer la compilation Release sur GitHub :
-
+Pour conserver une clé de signature fixe entre les mises à jour (ou publier sur Google Play), configurez ces 3 secrets sur GitHub (**Settings > Secrets and variables > Actions**) :
 1. Créez votre keystore localement (une seule fois) :
    ```bash
    keytool -genkeypair -v -keystore my-upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
    ```
-2. Encodez le fichier en Base64 :
-   - macOS / Linux : `base64 -w 0 my-upload-key.jks` (ou `base64 -i my-upload-key.jks`)
-   - Windows PowerShell : `[Convert]::ToBase64String([IO.File]::ReadAllBytes("my-upload-key.jks"))`
-3. Dans votre dépôt GitHub, allez dans **Settings > Secrets and variables > Actions** et ajoutez ces 3 secrets :
-   - `RELEASE_KEYSTORE_BASE64` : la chaîne Base64 du fichier `.jks`
-   - `STORE_PASSWORD` : le mot de passe du keystore
-   - `KEY_PASSWORD` : le mot de passe de la clé `upload`
-4. Relancez le workflow **Build Android APK** puis téléchargez l'artefact **`AurumX-release-apk`**.
+2. Encodez le fichier en Base64 (`base64 -w 0 my-upload-key.jks`).
+3. Ajoutez les secrets : `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`.
+
+### 2. APK Debug (`AurumX-debug-apk`)
+Réservé au débogage dans l'émulateur AI Studio (sur un téléphone physique, l'APK Debug renverra `Firebase App Check token is invalid`).

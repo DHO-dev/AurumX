@@ -37,7 +37,6 @@ jobs:
             echo "CREATED_GS_FROM_SECRET=true" >> "$GITHUB_ENV"
           else
             echo "ERROR: app/google-services.json est absent du dépôt GitHub et le secret GOOGLE_SERVICES_JSON n'est pas configuré."
-            echo "Ajoutez le contenu de app/google-services.json dans GitHub > Settings > Secrets and variables > Actions > GOOGLE_SERVICES_JSON."
             exit 1
           fi
 
@@ -47,7 +46,8 @@ jobs:
           fi
 
           if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
-            echo "WARNING: app/src/main/res/values/firebase_applet_config.xml manquant (reCAPTCHA Release désactivé)."
+            echo "ERROR: app/src/main/res/values/firebase_applet_config.xml est absent (requis pour App Check reCAPTCHA en Release) !"
+            exit 1
           fi
 
       - name: Restore or generate debug keystore
@@ -56,7 +56,6 @@ jobs:
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
-              echo "debug.keystore restauré depuis debug.keystore.base64."
             else
               keytool -genkeypair -v \
                 -keystore debug.keystore \
@@ -67,21 +66,11 @@ jobs:
                 -keysize 2048 \
                 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
-              echo "debug.keystore généré localement pour le build."
             fi
           fi
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug
-
-      - name: Verify google_app_id was generated
-        run: |
-          VALUES_XML="app/build/generated/res/processDebugGoogleServices/values/values.xml"
-          if [ ! -f "$VALUES_XML" ] || ! grep -q "google_app_id" "$VALUES_XML"; then
-            echo "ERROR: google_app_id n'a pas été généré par le plugin google-services !"
-            exit 1
-          fi
-          echo "Firebase values.xml généré avec succès."
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -90,7 +79,7 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Build Signed Release APK (if secrets configured)
+      - name: Build Signed Release APK
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -99,15 +88,39 @@ jobs:
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
             export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+            echo "Signature Release avec votre keystore configuré dans les secrets GitHub."
             ./gradlew :app:assembleRelease
-            echo "RELEASE_BUILT=true" >> "$GITHUB_ENV"
           else
-            echo "Secrets Release non configurés : étape assembleRelease ignorée."
-            echo "RELEASE_BUILT=false" >> "$GITHUB_ENV"
+            echo "Secrets Release absents : génération d'un keystore temporaire pour test personnel sur téléphone."
+            TEMP_PASS="AurumXTempRelease2026!"
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "$TEMP_PASS" \
+              -alias upload \
+              -keypass "$TEMP_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=AurumX,O=AurumX,C=FR"
+            export KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+            export STORE_PASSWORD="$TEMP_PASS"
+            export KEY_PASSWORD="$TEMP_PASS"
+            ./gradlew :app:assembleRelease
+          fi
+
+      - name: Verify google_app_id and recaptcha_site_key in Release APK
+        run: |
+          VALUES_XML="app/build/generated/res/processReleaseGoogleServices/values/values.xml"
+          if [ ! -f "$VALUES_XML" ] || ! grep -q "google_app_id" "$VALUES_XML"; then
+            echo "ERROR: google_app_id absent du build Release !"
+            exit 1
+          fi
+          if ! grep -q "recaptcha_site_key" app/src/main/res/values/firebase_applet_config.xml; then
+            echo "ERROR: recaptcha_site_key absent de firebase_applet_config.xml !"
+            exit 1
           fi
 
       - name: Upload Release APK
-        if: env.RELEASE_BUILT == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: AurumX-release-apk
