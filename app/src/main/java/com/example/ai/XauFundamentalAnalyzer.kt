@@ -9,6 +9,7 @@ import com.example.model.NewsArticle
 import com.example.model.RawNewsItem
 import com.example.model.ScalpingHorizon
 import com.example.model.SessionSynthesis
+import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -20,16 +21,21 @@ import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import com.google.firebase.appcheck.AppCheckToken
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private const val TAG = "XauFundamentalAnalyzer"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -218,11 +224,50 @@ class XauFundamentalAnalyzer {
         return false
     }
 
+    private fun isAppCheckFailure(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        return "app check" in message || "appcheck" in message
+    }
+
+    private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { error ->
+            if (cont.isActive) cont.resumeWithException(error)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
+        }
+    }
+
+    private suspend fun ensureValidAppCheckToken(forceRefresh: Boolean) {
+        try {
+            val appCheck = FirebaseAppCheck.getInstance()
+            val token: AppCheckToken = withTimeout(12_000L) {
+                appCheck.getAppCheckToken(forceRefresh).awaitResult()
+            }
+            val remainingMs = token.expireTimeMillis - System.currentTimeMillis()
+            if (!forceRefresh && (token.token.isBlank() || remainingMs < 120_000L)) {
+                Log.i(TAG, "App Check token near expiry (${remainingMs}ms); forcing refresh.")
+                withTimeout(12_000L) {
+                    appCheck.getAppCheckToken(true).awaitResult()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "App Check preflight refresh failed (force=$forceRefresh)", e)
+            if (forceRefresh) throw e
+        }
+    }
+
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
         block: suspend (GenerativeModel) -> T
     ): T {
+        ensureValidAppCheckToken(forceRefresh = false)
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
@@ -231,6 +276,11 @@ class XauFundamentalAnalyzer {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isAppCheckFailure(e)) {
+                Log.w(TAG, "App Check error detected; forcing token refresh and retrying once", e)
+                ensureValidAppCheckToken(forceRefresh = true)
+                return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            }
             if (!isTransientAiFailure(e)) {
                 throw e
             }

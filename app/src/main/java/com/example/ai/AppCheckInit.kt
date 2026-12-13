@@ -41,7 +41,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
+                DebugAppCheckProviderFactory.getInstance(),
+                true
             )
             Log.d(TAG, "DebugAppCheckProviderFactory installed.")
         } else {
@@ -54,7 +55,8 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 val siteKey = context.getString(resId)
                 if (siteKey.isNotBlank()) {
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                        RecaptchaAppCheckProviderFactory.getInstance(siteKey),
+                        true
                     )
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
                 } else {
