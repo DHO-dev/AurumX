@@ -279,7 +279,18 @@ class XauFundamentalAnalyzer {
             if (isAppCheckFailure(e)) {
                 Log.w(TAG, "App Check error detected; forcing token refresh and retrying once", e)
                 ensureValidAppCheckToken(forceRefresh = true)
-                return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+                return try {
+                    withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+                } catch (retryError: Exception) {
+                    if (retryError is CancellationException) throw retryError
+                    if (com.example.BuildConfig.DEBUG && isAppCheckFailure(retryError)) {
+                        throw IllegalStateException(
+                            "Jeton App Check Debug refusé sur appareil physique : utilisez AurumX-release-apk ou l'émulateur AI Studio (${retryError.localizedMessage}).",
+                            retryError
+                        )
+                    }
+                    throw retryError
+                }
             }
             if (!isTransientAiFailure(e)) {
                 throw e
