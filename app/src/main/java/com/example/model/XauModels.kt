@@ -139,11 +139,11 @@ object NewsSourceCatalog {
 
     val goldQuoteSource = NewsSourceDefinition(
         id = "yahoo_quote",
-        name = "Cotation Référence Or (Yahoo GC=F)",
-        domain = "query1.finance.yahoo.com",
-        feedUrl = "https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval=5m&range=1d",
+        name = "Cotation Spot XAUUSD (Swissquote / GoldPrice)",
+        domain = "forex-data-feed.swissquote.com",
+        feedUrl = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
         category = SourceCategory.PRICE_FEED,
-        descriptionFr = "Prix de référence indicatif des contrats Or (GC=F) pour contextualiser la session.",
+        descriptionFr = "Cotation Spot XAUUSD en temps réel (flux broker Swissquote avec repli GoldPrice.org / Gold-API).",
         isRssNews = false
     )
 

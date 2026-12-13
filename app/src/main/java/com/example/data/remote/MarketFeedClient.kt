@@ -10,6 +10,8 @@ import com.example.model.RawNewsItem
 import com.example.model.SourceAvailability
 import com.example.model.SourceHealth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -277,84 +279,169 @@ class MarketFeedClient {
         }
     }
 
+    private data class GoldPriceOrgSnapshot(
+        val price: Double,
+        val prevClose: Double,
+        val changePct: Double
+    )
+
+    private fun fetchSwissquoteSpotMid(url: String): Double? {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("Accept", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val arr = JSONArray(body)
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                val profiles = entry.optJSONArray("spreadProfilePrices") ?: continue
+                var fallbackMid: Double? = null
+                for (j in 0 until profiles.length()) {
+                    val tier = profiles.optJSONObject(j) ?: continue
+                    val bid = tier.optDouble("bid", Double.NaN)
+                    val ask = tier.optDouble("ask", Double.NaN)
+                    if (!bid.isNaN() && !ask.isNaN() && bid > 0.0 && ask > 0.0) {
+                        val mid = (bid + ask) / 2.0
+                        val profileName = tier.optString("spreadProfile").lowercase(Locale.US)
+                        if (profileName == "standard" || profileName == "prime") {
+                            return mid
+                        }
+                        if (fallbackMid == null) fallbackMid = mid
+                    }
+                }
+                if (fallbackMid != null) return fallbackMid
+            }
+            return null
+        }
+    }
+
+    private fun fetchGoldPriceOrgSpot(): GoldPriceOrgSnapshot? {
+        val request = Request.Builder()
+            .url("https://data-asg.goldprice.org/dbXRates/USD")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("Accept", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val root = JSONObject(body)
+            val item = root.optJSONArray("items")?.optJSONObject(0) ?: return null
+            val price = item.optDouble("xauPrice", Double.NaN)
+            if (price.isNaN() || price <= 0.0) return null
+            val prevClose = item.optDouble("xauClose", Double.NaN)
+            val pcXau = item.optDouble("pcXau", 0.0).let { if (it.isNaN()) 0.0 else it }
+            return GoldPriceOrgSnapshot(price = price, prevClose = prevClose, changePct = pcXau)
+        }
+    }
+
+    private fun fetchGoldApiSpot(): Double? {
+        val request = Request.Builder()
+            .url("https://api.gold-api.com/price/XAU")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("Accept", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val price = JSONObject(body).optDouble("price", Double.NaN)
+            return if (!price.isNaN() && price > 0.0) price else null
+        }
+    }
+
     suspend fun fetchGoldReferenceQuote(): QuoteFetchResult = withContext(Dispatchers.IO) {
         val source = NewsSourceCatalog.goldQuoteSource
         val now = System.currentTimeMillis()
         try {
-            val request = Request.Builder()
-                .url(source.feedUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
-                .header("Accept", "application/json")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext QuoteFetchResult(
-                        quote = null,
-                        health = SourceHealth(
-                            sourceId = source.id,
-                            sourceName = source.name,
-                            domain = source.domain,
-                            category = source.category,
-                            availability = SourceAvailability.UNAVAILABLE,
-                            itemCount = 0,
-                            lastCheckedEpochMs = now,
-                            errorMessage = "HTTP ${response.code}"
-                        )
-                    )
+            val (swissSpot, goldPriceOrg) = coroutineScope {
+                val swissDeferred = async {
+                    runCatching { fetchSwissquoteSpotMid(source.feedUrl) }
+                        .onFailure { Log.w(TAG, "Swissquote XAUUSD spot fetch failed", it) }
+                        .getOrNull()
                 }
-
-                val body = response.body?.string().orEmpty()
-                val root = JSONObject(body)
-                val chart = root.optJSONObject("chart")
-                val resultArr = chart?.optJSONArray("result")
-                val meta = resultArr?.optJSONObject(0)?.optJSONObject("meta")
-                val price = meta?.optDouble("regularMarketPrice", Double.NaN) ?: Double.NaN
-                val prevClose = meta?.optDouble("chartPreviousClose", Double.NaN) ?: Double.NaN
-
-                if (price.isNaN() || price <= 0.0) {
-                    return@withContext QuoteFetchResult(
-                        quote = null,
-                        health = SourceHealth(
-                            sourceId = source.id,
-                            sourceName = source.name,
-                            domain = source.domain,
-                            category = source.category,
-                            availability = SourceAvailability.UNAVAILABLE,
-                            itemCount = 0,
-                            lastCheckedEpochMs = now,
-                            errorMessage = "Cotation absente du flux Yahoo"
-                        )
-                    )
+                val gpDeferred = async {
+                    runCatching { fetchGoldPriceOrgSpot() }
+                        .onFailure { Log.w(TAG, "GoldPrice.org XAUUSD spot fetch failed", it) }
+                        .getOrNull()
                 }
+                swissDeferred.await() to gpDeferred.await()
+            }
 
-                val changePct = if (!prevClose.isNaN() && prevClose > 0.0) {
-                    ((price - prevClose) / prevClose) * 100.0
-                } else {
-                    0.0
-                }
-
-                QuoteFetchResult(
-                    quote = GoldSpotQuote(
-                        symbol = "XAU / GC=F",
-                        price = price,
+            val quote = when {
+                swissSpot != null -> {
+                    val changePct = if (goldPriceOrg != null && !goldPriceOrg.prevClose.isNaN() && goldPriceOrg.prevClose > 0.0) {
+                        ((swissSpot - goldPriceOrg.prevClose) / goldPriceOrg.prevClose) * 100.0
+                    } else {
+                        goldPriceOrg?.changePct ?: 0.0
+                    }
+                    GoldSpotQuote(
+                        symbol = "XAUUSD Spot",
+                        price = swissSpot,
                         changePercent = changePct,
                         updatedAtEpochMs = now,
-                        sourceName = "Yahoo Finance (GC=F)"
-                    ),
+                        sourceName = "Swissquote Spot XAU/USD"
+                    )
+                }
+                goldPriceOrg != null -> {
+                    GoldSpotQuote(
+                        symbol = "XAUUSD Spot",
+                        price = goldPriceOrg.price,
+                        changePercent = goldPriceOrg.changePct,
+                        updatedAtEpochMs = now,
+                        sourceName = "GoldPrice.org Spot"
+                    )
+                }
+                else -> {
+                    val fallbackPrice = runCatching { fetchGoldApiSpot() }.getOrNull()
+                    if (fallbackPrice != null) {
+                        GoldSpotQuote(
+                            symbol = "XAUUSD Spot",
+                            price = fallbackPrice,
+                            changePercent = 0.0,
+                            updatedAtEpochMs = now,
+                            sourceName = "Gold-API Spot"
+                        )
+                    } else {
+                        null
+                    }
+                }
+            }
+
+            if (quote == null) {
+                return@withContext QuoteFetchResult(
+                    quote = null,
                     health = SourceHealth(
                         sourceId = source.id,
                         sourceName = source.name,
                         domain = source.domain,
                         category = source.category,
-                        availability = SourceAvailability.ONLINE,
-                        itemCount = 1,
-                        lastCheckedEpochMs = now
+                        availability = SourceAvailability.UNAVAILABLE,
+                        itemCount = 0,
+                        lastCheckedEpochMs = now,
+                        errorMessage = "Cotation Spot XAUUSD indisponible"
                     )
                 )
             }
+
+            QuoteFetchResult(
+                quote = quote,
+                health = SourceHealth(
+                    sourceId = source.id,
+                    sourceName = source.name,
+                    domain = source.domain,
+                    category = source.category,
+                    availability = SourceAvailability.ONLINE,
+                    itemCount = 1,
+                    lastCheckedEpochMs = now
+                )
+            )
         } catch (e: Exception) {
-            Log.w(TAG, "Failed fetching gold quote", e)
+            Log.w(TAG, "Failed fetching gold spot quote", e)
             QuoteFetchResult(
                 quote = null,
                 health = SourceHealth(
@@ -365,7 +452,7 @@ class MarketFeedClient {
                     availability = SourceAvailability.UNAVAILABLE,
                     itemCount = 0,
                     lastCheckedEpochMs = now,
-                    errorMessage = e.localizedMessage ?: "Flux cotation indisponible"
+                    errorMessage = e.localizedMessage ?: "Flux cotation Spot indisponible"
                 )
             )
         }

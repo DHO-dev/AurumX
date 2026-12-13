@@ -423,7 +423,7 @@ fun GlobalBiasHeroCard(
                             }
                         } else {
                             Text(
-                                text = "Cotation XAU/GC=F indisponible",
+                                text = "Cotation XAUUSD Spot indisponible",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
