@@ -24,30 +24,15 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Firebase configuration (google-services.json)
+      - name: Prepare optional Gemini API key (.env)
         env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          if [ -f app/google-services.json ]; then
-            echo "Utilisation de app/google-services.json présent dans le dépôt."
-            echo "CREATED_GS_FROM_SECRET=false" >> "$GITHUB_ENV"
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "app/google-services.json généré depuis le secret GitHub GOOGLE_SERVICES_JSON."
-            echo "CREATED_GS_FROM_SECRET=true" >> "$GITHUB_ENV"
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+            echo "Clé GEMINI_API_KEY injectée dans .env depuis les secrets GitHub."
           else
-            echo "ERROR: app/google-services.json est absent du dépôt GitHub et le secret GOOGLE_SERVICES_JSON n'est pas configuré."
-            exit 1
-          fi
-
-          if ! grep -q "com.aistudio.xauscalp.vkmzqp" app/google-services.json; then
-            echo "ERROR: app/google-services.json ne contient pas le package com.aistudio.xauscalp.vkmzqp !"
-            exit 1
-          fi
-
-          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
-            echo "ERROR: app/src/main/res/values/firebase_applet_config.xml est absent (requis pour App Check reCAPTCHA en Release) !"
-            exit 1
+            echo "Secret GEMINI_API_KEY non défini : vous pourrez saisir votre clé directement dans l'onglet Sources de l'application."
           fi
 
       - name: Restore or generate debug keystore
@@ -108,18 +93,6 @@ jobs:
             ./gradlew :app:assembleRelease
           fi
 
-      - name: Verify google_app_id and recaptcha_site_key in Release APK
-        run: |
-          VALUES_XML="app/build/generated/res/processReleaseGoogleServices/values/values.xml"
-          if [ ! -f "$VALUES_XML" ] || ! grep -q "google_app_id" "$VALUES_XML"; then
-            echo "ERROR: google_app_id absent du build Release !"
-            exit 1
-          fi
-          if ! grep -q "recaptcha_site_key" app/src/main/res/values/firebase_applet_config.xml; then
-            echo "ERROR: recaptcha_site_key absent de firebase_applet_config.xml !"
-            exit 1
-          fi
-
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
@@ -130,7 +103,4 @@ jobs:
       - name: Clean up temporary files
         if: always()
         run: |
-          rm -f my-upload-key.jks
-          if [ "${{ env.CREATED_GS_FROM_SECRET }}" = "true" ]; then
-            rm -f app/google-services.json
-          fi
+          rm -f my-upload-key.jks .env

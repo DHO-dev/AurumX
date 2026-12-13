@@ -4,7 +4,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.BuildConfig
 import com.example.ai.AnalyzedArticleOutput
+import com.example.ai.GeminiMissingKeyException
 import com.example.ai.XauFundamentalAnalyzer
 import com.example.data.local.ArticleEntity
 import com.example.data.local.AurumDatabase
@@ -104,6 +106,7 @@ class XauRepository(
         }
 
         val currentSettings = settingsStore.settings.first()
+        val effectiveApiKey = currentSettings.geminiApiKey.trim().ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
         val now = System.currentTimeMillis()
         _syncProgress.value = SyncProgress.FetchingFeeds
 
@@ -255,7 +258,7 @@ class XauRepository(
             if (unanalyzedItems.isNotEmpty()) {
                 _syncProgress.value = SyncProgress.AnalyzingAi(unanalyzedItems.size)
                 try {
-                    val aiResults = analyzer.analyzeBatch(unanalyzedItems)
+                    val aiResults = analyzer.analyzeBatch(unanalyzedItems, effectiveApiKey)
                     val resultById = aiResults.associateBy { it.id }
                     val analyzedEntities = unanalyzedItems.map { raw ->
                         val analysis = resultById[raw.id]
@@ -311,7 +314,11 @@ class XauRepository(
                                 macroFactors = emptyList(),
                                 impactScore = 3,
                                 isAnalyzed = false,
-                                analysisError = e.localizedMessage ?: "Erreur IA"
+                                analysisError = if (e is GeminiMissingKeyException) {
+                                    "Clé API Gemini requise (onglet Sources)"
+                                } else {
+                                    e.localizedMessage ?: "Erreur IA"
+                                }
                             )
                         )
                     }
@@ -341,7 +348,8 @@ class XauRepository(
                         val synthesis = analyzer.synthesizeSession(
                             articles = analyzedArticles,
                             upcomingEvents = cachedEvents,
-                            sourceHash = sourceHash
+                            sourceHash = sourceHash,
+                            apiKey = effectiveApiKey
                         )
                         dao.upsertSessionSynthesis(SessionSynthesisEntity.fromDomain(synthesis))
                     } catch (e: CancellationException) {
@@ -362,6 +370,8 @@ class XauRepository(
 
     suspend fun analyzeSingleArticle(article: NewsArticle): String? {
         if (!isNetworkAvailable()) return "Connexion réseau requise pour l'analyse IA."
+        val currentSettings = settingsStore.settings.first()
+        val effectiveApiKey = currentSettings.geminiApiKey.trim().ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
         _syncProgress.value = SyncProgress.AnalyzingAi(1)
         return try {
             val raw = RawNewsItem(
@@ -373,7 +383,7 @@ class XauRepository(
                 url = article.url,
                 publishedAtEpochMs = article.publishedAtEpochMs
             )
-            val result = analyzer.analyzeBatch(listOf(raw)).firstOrNull()
+            val result = analyzer.analyzeBatch(listOf(raw), effectiveApiKey).firstOrNull()
                 ?: return "Aucune analyse retournée par le modèle."
             dao.upsertArticles(listOf(toAnalyzedEntity(raw, result, System.currentTimeMillis())))
             null

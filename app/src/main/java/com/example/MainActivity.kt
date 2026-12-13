@@ -7,7 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.configureAppCheck
 import com.example.ui.AurumXApp
 import com.example.ui.XauViewModel
 import com.example.ui.theme.AurumXTheme
@@ -15,9 +14,6 @@ import com.example.ui.theme.AurumXTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        // STEP 1: Configure App Check with launch intent before any UI or ViewModels.
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {

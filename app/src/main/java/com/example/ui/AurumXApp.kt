@@ -239,7 +239,8 @@ fun AurumXApp(
                             onSearchChanged = viewModel::updateSearchQuery,
                             onOpenArticle = { id -> navController.navigate("detail/$id") },
                             onRefresh = { viewModel.refresh(forceSynthesis = false) },
-                            onDismissError = viewModel::dismissError
+                            onDismissError = viewModel::dismissError,
+                            onOpenSources = { navigateTopLevel(TopDestination.SOURCES.route) }
                         )
                     }
 
@@ -250,6 +251,7 @@ fun AurumXApp(
                     composable(TopDestination.SOURCES.route) {
                         SourcesConfigScreen(
                             uiState = uiState,
+                            onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
                             onToggleDarkTheme = viewModel::setDarkTheme,
                             onSelectAutoRefreshMinutes = viewModel::setAutoRefreshMinutes,
                             onToggleSource = viewModel::toggleSourceEnabled,

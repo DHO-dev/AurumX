@@ -74,7 +74,8 @@ fun DashboardScreen(
                 syncProgress = uiState.syncProgress,
                 errorMessage = uiState.lastErrorMessage,
                 onDismissError = onDismissError,
-                onRetry = onRefresh
+                onRetry = onRefresh,
+                onOpenSources = onOpenSources
             )
         }
 

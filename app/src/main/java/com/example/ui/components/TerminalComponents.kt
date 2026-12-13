@@ -162,6 +162,7 @@ fun SyncProgressBar(
     errorMessage: String?,
     onDismissError: () -> Unit,
     onRetry: () -> Unit,
+    onOpenSources: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -209,38 +210,59 @@ fun SyncProgressBar(
         }
 
         AnimatedVisibility(visible = !errorMessage.isNullOrBlank()) {
+            val msg = errorMessage.orEmpty()
+            val isKeyRelated = "clé api" in msg.lowercase() || "sources" in msg.lowercase()
             Surface(
                 shape = MaterialTheme.shapes.small,
                 color = marketColors.bearishContainer,
                 border = BorderStroke(1.dp, marketColors.bearish.copy(alpha = 0.45f))
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ErrorOutline,
-                        contentDescription = "Erreur flux ou IA",
-                        tint = marketColors.bearish,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = {
-                            onDismissError()
-                            onRetry()
-                        },
-                        modifier = Modifier.testTag("retry_error_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Réessayer", color = marketColors.goldAccent)
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Erreur flux ou IA",
+                            tint = marketColors.bearish,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isKeyRelated && onOpenSources != null) {
+                            TextButton(
+                                onClick = onOpenSources,
+                                modifier = Modifier.testTag("error_open_sources_button")
+                            ) {
+                                Text("Configurer clé", color = marketColors.goldAccent)
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                onDismissError()
+                                onRetry()
+                            },
+                            modifier = Modifier.testTag("retry_error_button")
+                        ) {
+                            Text("Réessayer", color = marketColors.goldAccent)
+                        }
                     }
                 }
             }

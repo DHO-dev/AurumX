@@ -45,6 +45,7 @@ fun NewsFeedScreen(
     onOpenArticle: (String) -> Unit,
     onRefresh: () -> Unit,
     onDismissError: () -> Unit,
+    onOpenSources: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -60,7 +61,8 @@ fun NewsFeedScreen(
                 syncProgress = uiState.syncProgress,
                 errorMessage = uiState.lastErrorMessage,
                 onDismissError = onDismissError,
-                onRetry = onRefresh
+                onRetry = onRefresh,
+                onOpenSources = onOpenSources
             )
 
             OutlinedTextField(

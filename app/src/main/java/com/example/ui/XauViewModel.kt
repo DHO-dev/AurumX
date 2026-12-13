@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.ai.XauFundamentalAnalyzer
 import com.example.data.local.AurumDatabase
 import com.example.data.local.SettingsStore
@@ -48,7 +49,9 @@ data class AurumUiState(
     val settings: UserSettings = UserSettings(),
     val filter: NewsFilterState = NewsFilterState(),
     val lastErrorMessage: String? = null,
-    val lastRefreshEpochMs: Long? = null
+    val lastRefreshEpochMs: Long? = null,
+    val isGeminiKeyConfigured: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank(),
+    val isUsingBuildConfigKey: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank()
 )
 
 class XauViewModel(application: Application) : AndroidViewModel(application) {
@@ -97,6 +100,9 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             matchesBias && matchesFactor && matchesImpact && matchesQuery
         }
 
+        val hasAppKey = settings.geminiApiKey.trim().isNotEmpty()
+        val hasBuildKey = BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()
+
         AurumUiState(
             synthesis = base.synthesis,
             articles = base.articles,
@@ -108,7 +114,9 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             settings = settings,
             filter = filter,
             lastErrorMessage = error,
-            lastRefreshEpochMs = refreshTs
+            lastRefreshEpochMs = refreshTs,
+            isGeminiKeyConfigured = hasAppKey || hasBuildKey,
+            isUsingBuildConfigKey = !hasAppKey && hasBuildKey
         )
     }.stateIn(
         scope = viewModelScope,
@@ -198,6 +206,20 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSourceEnabled(sourceId: String, enabled: Boolean) {
         viewModelScope.launch { repository.settingsStore.toggleSourceEnabled(sourceId, enabled) }
+    }
+
+    fun saveGeminiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            val cleaned = apiKey.trim()
+            repository.settingsStore.setGeminiApiKey(cleaned)
+            _lastError.value = null
+            if (cleaned.isNotEmpty() || BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()) {
+                refreshJob?.cancel()
+                refreshJob = viewModelScope.launch {
+                    performRefresh(forceSynthesis = true)
+                }
+            }
+        }
     }
 
     fun clearCache() {

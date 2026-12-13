@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -15,7 +16,8 @@ data class UserSettings(
     val darkTheme: Boolean = true,
     val autoRefreshMinutes: Int = 5,
     val disabledSourceIds: Set<String> = emptySet(),
-    val minImpactScore: Int = 1
+    val minImpactScore: Int = 1,
+    val geminiApiKey: String = ""
 )
 
 class SettingsStore(private val context: Context) {
@@ -24,6 +26,7 @@ class SettingsStore(private val context: Context) {
         val AUTO_REFRESH_MINUTES = intPreferencesKey("auto_refresh_minutes")
         val DISABLED_SOURCES = stringSetPreferencesKey("disabled_sources")
         val MIN_IMPACT = intPreferencesKey("min_impact")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -31,7 +34,8 @@ class SettingsStore(private val context: Context) {
             darkTheme = prefs[Keys.DARK_THEME] ?: true,
             autoRefreshMinutes = prefs[Keys.AUTO_REFRESH_MINUTES] ?: 5,
             disabledSourceIds = prefs[Keys.DISABLED_SOURCES] ?: emptySet(),
-            minImpactScore = prefs[Keys.MIN_IMPACT] ?: 1
+            minImpactScore = prefs[Keys.MIN_IMPACT] ?: 1,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: ""
         )
     }
 
@@ -53,5 +57,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setMinImpactScore(score: Int) {
         context.dataStore.edit { it[Keys.MIN_IMPACT] = score.coerceIn(1, 10) }
+    }
+
+    suspend fun setGeminiApiKey(apiKey: String) {
+        context.dataStore.edit { it[Keys.GEMINI_API_KEY] = apiKey.trim() }
     }
 }

@@ -1,31 +1,57 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.NewsSourceCatalog
@@ -37,6 +63,7 @@ import com.example.ui.theme.LocalMarketColors
 @Composable
 fun SourcesConfigScreen(
     uiState: AurumUiState,
+    onSaveGeminiApiKey: (String) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAutoRefreshMinutes: (Int) -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
@@ -45,6 +72,17 @@ fun SourcesConfigScreen(
 ) {
     val marketColors = LocalMarketColors.current
     val healthById = uiState.sourceHealth.associateBy { it.sourceId }
+    val focusManager = LocalFocusManager.current
+
+    var draftApiKey by rememberSaveable { mutableStateOf(uiState.settings.geminiApiKey) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
+    var savedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiState.settings.geminiApiKey) {
+        if (uiState.settings.geminiApiKey != draftApiKey && draftApiKey.isEmpty()) {
+            draftApiKey = uiState.settings.geminiApiKey
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -63,6 +101,186 @@ fun SourcesConfigScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
             )
+        }
+
+        // Gemini Developer API Key (No App Check / No token expiration)
+        item {
+            val hasAppKey = uiState.settings.geminiApiKey.isNotBlank()
+            val statusColor = when {
+                hasAppKey -> marketColors.bullish
+                uiState.isUsingBuildConfigKey -> marketColors.goldAccent
+                else -> marketColors.bearish
+            }
+            val statusLabel = when {
+                hasAppKey -> "Clé personnelle active (stockée sur l'appareil)"
+                uiState.isUsingBuildConfigKey -> "Clé intégrée au build active"
+                else -> "Aucune clé configurée — analyse IA désactivée"
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (uiState.isGeminiKeyConfigured) {
+                        marketColors.goldAccent.copy(alpha = 0.4f)
+                    } else {
+                        marketColors.bearish.copy(alpha = 0.55f)
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = "Clé API Gemini",
+                            tint = marketColors.goldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "CLÉ API GEMINI (SANS EXPIRATION)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = marketColors.goldAccent
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                        )
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColor
+                        )
+                    }
+
+                    Text(
+                        text = "Créez votre clé gratuite sur aistudio.google.com/apikey et collez-la ci-dessous. Elle reste stockée localement sur votre téléphone sans jeton App Check expirant.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = draftApiKey,
+                        onValueChange = {
+                            draftApiKey = it
+                            savedFeedback = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_api_key_input"),
+                        label = { Text("Clé API Gemini (AIza...)") },
+                        placeholder = { Text("AIzaSy...") },
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus()
+                                onSaveGeminiApiKey(draftApiKey)
+                                savedFeedback = true
+                            }
+                        ),
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showApiKey = !showApiKey },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("toggle_api_key_visibility_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showApiKey) "Masquer la clé API" else "Afficher la clé API"
+                                )
+                            }
+                        }
+                    )
+
+                    if (savedFeedback) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = marketColors.bullish,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Clé enregistrée. Synchronisation et analyse IA lancées.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.bullish
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                focusManager.clearFocus()
+                                onSaveGeminiApiKey(draftApiKey)
+                                savedFeedback = draftApiKey.trim().isNotEmpty()
+                            },
+                            enabled = draftApiKey.trim().isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("save_gemini_api_key_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = marketColors.goldAccent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Text(
+                                text = "Enregistrer & Analyser",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+
+                        if (draftApiKey.isNotEmpty() || hasAppKey) {
+                            OutlinedButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    draftApiKey = ""
+                                    savedFeedback = false
+                                    onSaveGeminiApiKey("")
+                                },
+                                modifier = Modifier.testTag("clear_gemini_api_key_button")
+                            ) {
+                                Text(
+                                    text = "Effacer",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Session preferences
