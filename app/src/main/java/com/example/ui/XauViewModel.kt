@@ -50,9 +50,14 @@ data class AurumUiState(
     val filter: NewsFilterState = NewsFilterState(),
     val lastErrorMessage: String? = null,
     val lastRefreshEpochMs: Long? = null,
-    val isGeminiKeyConfigured: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank(),
-    val isUsingBuildConfigKey: Boolean = BuildConfig.GEMINI_API_KEY.isNotBlank()
+    val isGeminiKeyConfigured: Boolean = hasConfiguredBuildKey(),
+    val isUsingBuildConfigKey: Boolean = hasConfiguredBuildKey()
 )
+
+private fun hasConfiguredBuildKey(): Boolean {
+    val raw = BuildConfig.GEMINI_API_KEY.trim()
+    return raw.isNotEmpty() && !raw.equals("UNCONFIGURED", ignoreCase = true) && raw != "\"\""
+}
 
 class XauViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -101,7 +106,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val hasAppKey = settings.geminiApiKey.trim().isNotEmpty()
-        val hasBuildKey = BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()
+        val hasBuildKey = hasConfiguredBuildKey()
 
         AurumUiState(
             synthesis = base.synthesis,
@@ -213,7 +218,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             val cleaned = apiKey.trim()
             repository.settingsStore.setGeminiApiKey(cleaned)
             _lastError.value = null
-            if (cleaned.isNotEmpty() || BuildConfig.GEMINI_API_KEY.trim().isNotEmpty()) {
+            if (cleaned.isNotEmpty() || hasConfiguredBuildKey()) {
                 refreshJob?.cancel()
                 refreshJob = viewModelScope.launch {
                     performRefresh(forceSynthesis = true)

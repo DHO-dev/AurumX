@@ -106,7 +106,7 @@ class XauRepository(
         }
 
         val currentSettings = settingsStore.settings.first()
-        val effectiveApiKey = currentSettings.geminiApiKey.trim().ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
+        val effectiveApiKey = resolveEffectiveApiKey(currentSettings.geminiApiKey)
         val now = System.currentTimeMillis()
         _syncProgress.value = SyncProgress.FetchingFeeds
 
@@ -145,7 +145,7 @@ class XauRepository(
                     else if (calendarCacheFresh) {
                         com.example.data.remote.CalendarFetchResult(
                             events = cachedCalendarSnapshot.map { it.toDomain() },
-                            health = cachedCalHealth!!
+                            health = cachedCalHealth
                         )
                     } else {
                         feedClient.fetchEconomicCalendar()
@@ -371,7 +371,7 @@ class XauRepository(
     suspend fun analyzeSingleArticle(article: NewsArticle): String? {
         if (!isNetworkAvailable()) return "Connexion réseau requise pour l'analyse IA."
         val currentSettings = settingsStore.settings.first()
-        val effectiveApiKey = currentSettings.geminiApiKey.trim().ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
+        val effectiveApiKey = resolveEffectiveApiKey(currentSettings.geminiApiKey)
         _syncProgress.value = SyncProgress.AnalyzingAi(1)
         return try {
             val raw = RawNewsItem(
@@ -429,5 +429,12 @@ class XauRepository(
                 analysisError = null
             )
         )
+    }
+
+    private fun resolveEffectiveApiKey(userKey: String): String {
+        val appKey = userKey.trim()
+        if (appKey.isNotEmpty()) return appKey
+        val buildKey = BuildConfig.GEMINI_API_KEY.trim()
+        return if (buildKey.equals("UNCONFIGURED", ignoreCase = true) || buildKey == "\"\"") "" else buildKey
     }
 }
