@@ -50,6 +50,7 @@ sealed interface SyncProgress {
     data object Idle : SyncProgress
     data object FetchingFeeds : SyncProgress
     data class AnalyzingAi(val count: Int) : SyncProgress
+    data class AnalyzingCalendar(val count: Int) : SyncProgress
     data object SynthesizingSession : SyncProgress
 }
 
@@ -210,8 +211,27 @@ class XauRepository(
             dao.upsertSourceHealth(allHealth.map { SourceHealthEntity.fromDomain(it) })
 
             if (calendarResult != null && calendarResult.health.availability == SourceAvailability.ONLINE) {
-                dao.clearCalendarEvents()
-                dao.upsertCalendarEvents(calendarResult.events.map { CalendarEventEntity.fromDomain(it) })
+                val existingCalById = cachedCalendarSnapshot.associateBy { it.id }
+                val mergedEvents = calendarResult.events.map { ev ->
+                    val hash = calendarContextHash(ev)
+                    val prev = existingCalById[ev.id]
+                    if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
+                        ev.copy(
+                            aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
+                            aiConviction = prev.aiConviction,
+                            aiSummaryFr = prev.aiSummaryFr,
+                            aiScenarioFr = prev.aiScenarioFr,
+                            isAiAnalyzed = true,
+                            aiContextHash = hash
+                        )
+                    } else {
+                        ev.copy(aiContextHash = hash)
+                    }
+                }
+                if (!calendarCacheFresh) {
+                    dao.clearCalendarEvents()
+                    dao.upsertCalendarEvents(mergedEvents.map { CalendarEventEntity.fromDomain(it) })
+                }
             }
 
             // Deduplicate and merge raw articles against Room cache
@@ -335,10 +355,53 @@ class XauRepository(
                 }
             }
 
+            // Analyze major economic calendar announcements (NFP, CPI, FOMC, etc.)
+            val currentCalendarEvents = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+                .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
+            val eventsNeedingAi = currentCalendarEvents
+                .filter { ev ->
+                    val expectedHash = calendarContextHash(ev)
+                    val isMajor = ev.impact == EventImpact.HIGH || isMajorCalendarEvent(ev.title)
+                    isMajor && (!ev.isAiAnalyzed || ev.aiContextHash != expectedHash)
+                }
+                .take(10)
+
+            if (eventsNeedingAi.isNotEmpty() && aiError == null) {
+                _syncProgress.value = SyncProgress.AnalyzingCalendar(eventsNeedingAi.size)
+                try {
+                    val calAnalyses = analyzer.analyzeCalendarEvents(eventsNeedingAi, effectiveApiKey)
+                        .associateBy { it.id }
+                    val updatedCalendarEntities = eventsNeedingAi.mapNotNull { ev ->
+                        val analysis = calAnalyses[ev.id] ?: return@mapNotNull null
+                        CalendarEventEntity.fromDomain(
+                            ev.copy(
+                                aiBias = analysis.bias,
+                                aiConviction = analysis.conviction,
+                                aiSummaryFr = analysis.summaryFr,
+                                aiScenarioFr = analysis.scenarioFr,
+                                isAiAnalyzed = true,
+                                aiContextHash = calendarContextHash(ev)
+                            )
+                        )
+                    }
+                    if (updatedCalendarEntities.isNotEmpty()) {
+                        dao.upsertCalendarEvents(updatedCalendarEntities)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Calendar AI analysis failed", e)
+                    if (aiError == null) {
+                        aiError = "Analyse calendrier IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
+                    }
+                }
+            }
+
             // Recompute global synthesis only if cache expired, sourceHash changed, or forced
             val recentArticles = dao.getRecentArticlesSnapshot().map { it.toDomain() }
             val analyzedArticles = recentArticles.filter { it.isAnalyzed }
             val cachedEvents = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+                .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
 
             if (analyzedArticles.isNotEmpty() && aiError == null) {
                 val sourceHash = RssFeedParser.stableId(
@@ -445,5 +508,18 @@ class XauRepository(
         if (appKey.isNotEmpty()) return appKey
         val buildKey = BuildConfig.GEMINI_API_KEY.trim()
         return if (buildKey.equals("UNCONFIGURED", ignoreCase = true) || buildKey == "\"\"") "" else buildKey
+    }
+
+    private fun calendarContextHash(event: EconomicEvent): String =
+        RssFeedParser.stableId("${event.id}|${event.title}|${event.forecast}|${event.previous}|${event.actual}")
+
+    private fun isMajorCalendarEvent(title: String): Boolean =
+        MAJOR_CALENDAR_REGEX.containsMatchIn(title)
+
+    private companion object {
+        val MAJOR_CALENDAR_REGEX = Regex(
+            pattern = "\\b(nfp|non-farm|payroll|cpi|pce|fomc|fed|powell|rate|ppi|gdp|ism|retail sales|unemployment|ecb|lagarde|boe|bailey|boj|ueda)\\b",
+            options = setOf(RegexOption.IGNORE_CASE)
+        )
     }
 }

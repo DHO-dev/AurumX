@@ -177,6 +177,7 @@ fun SyncProgressBar(
                     val label = when (syncProgress) {
                         SyncProgress.FetchingFeeds -> stringResource(R.string.status_fetching)
                         is SyncProgress.AnalyzingAi -> "Analyse fondamentale IA (${syncProgress.count} dépêches)…"
+                        is SyncProgress.AnalyzingCalendar -> "Analyse IA des annonces majeures (${syncProgress.count})…"
                         SyncProgress.SynthesizingSession -> "Synthèse globale XAUUSD en cours…"
                         SyncProgress.Idle -> ""
                     }
@@ -752,84 +753,139 @@ fun CalendarEventRow(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (event.isAiAnalyzed && event.impact == EventImpact.HIGH) {
+                marketColors.goldAccent.copy(alpha = 0.4f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.width(68.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = TimeFormatters.formatClockTime(event.scheduledAtEpochMs),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = TimeFormatters.formatRelativeFr(event.scheduledAtEpochMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = marketColors.goldAccent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(38.dp)
-                    .clip(CircleShape)
-                    .background(impactColor)
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(68.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = event.country,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = marketColors.goldAccent,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
                     Text(
-                        text = event.impact.labelFr.uppercase(Locale.FRANCE),
+                        text = TimeFormatters.formatClockTime(event.scheduledAtEpochMs),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = TimeFormatters.formatRelativeFr(event.scheduledAtEpochMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = impactColor
+                        color = marketColors.goldAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = event.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(impactColor)
                 )
-                if (event.forecast.isNotBlank() || event.previous.isNotBlank() || event.actual.isNotBlank()) {
-                    val details = buildList {
-                        if (event.actual.isNotBlank()) add("Réel: ${event.actual}")
-                        if (event.forecast.isNotBlank()) add("Prév: ${event.forecast}")
-                        if (event.previous.isNotBlank()) add("Préc: ${event.previous}")
-                    }.joinToString("  •  ")
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = event.country,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = marketColors.goldAccent,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = event.impact.labelFr.uppercase(Locale.FRANCE),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = impactColor
+                            )
+                        }
+
+                        if (event.isAiAnalyzed && event.aiBias != null) {
+                            BiasBadge(
+                                bias = event.aiBias,
+                                conviction = event.aiConviction
+                            )
+                        }
+                    }
+
                     Text(
-                        text = details,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = event.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+
+                    if (event.forecast.isNotBlank() || event.previous.isNotBlank() || event.actual.isNotBlank()) {
+                        val details = buildList {
+                            if (event.actual.isNotBlank()) add("Réel: ${event.actual}")
+                            if (event.forecast.isNotBlank()) add("Prév: ${event.forecast}")
+                            if (event.previous.isNotBlank()) add("Préc: ${event.previous}")
+                        }.joinToString("  •  ")
+                        Text(
+                            text = details,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (event.isAiAnalyzed && (event.aiSummaryFr.isNotBlank() || event.aiScenarioFr.isNotBlank())) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (event.aiSummaryFr.isNotBlank()) {
+                            Text(
+                                text = event.aiSummaryFr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (event.aiScenarioFr.isNotBlank()) {
+                            Text(
+                                text = "Scénario scalping : ${event.aiScenarioFr}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.goldAccent
+                            )
+                        }
+                    }
                 }
             }
         }

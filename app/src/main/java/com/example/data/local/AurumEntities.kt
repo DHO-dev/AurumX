@@ -93,7 +93,13 @@ data class CalendarEventEntity(
     val scheduledAtEpochMs: Long,
     val forecast: String,
     val previous: String,
-    val actual: String
+    val actual: String,
+    val aiBias: String? = null,
+    val aiConviction: Int = 0,
+    val aiSummaryFr: String = "",
+    val aiScenarioFr: String = "",
+    val isAiAnalyzed: Boolean = false,
+    val aiContextHash: String = ""
 ) {
     fun toDomain(): EconomicEvent = EconomicEvent(
         id = id,
@@ -103,7 +109,13 @@ data class CalendarEventEntity(
         scheduledAtEpochMs = scheduledAtEpochMs,
         forecast = forecast,
         previous = previous,
-        actual = actual
+        actual = actual,
+        aiBias = aiBias?.let { DirectionalBias.fromRaw(it) },
+        aiConviction = aiConviction,
+        aiSummaryFr = aiSummaryFr,
+        aiScenarioFr = aiScenarioFr,
+        isAiAnalyzed = isAiAnalyzed,
+        aiContextHash = aiContextHash
     )
 
     companion object {
@@ -115,7 +127,13 @@ data class CalendarEventEntity(
             scheduledAtEpochMs = event.scheduledAtEpochMs,
             forecast = event.forecast,
             previous = event.previous,
-            actual = event.actual
+            actual = event.actual,
+            aiBias = event.aiBias?.name,
+            aiConviction = event.aiConviction,
+            aiSummaryFr = event.aiSummaryFr,
+            aiScenarioFr = event.aiScenarioFr,
+            isAiAnalyzed = event.isAiAnalyzed,
+            aiContextHash = event.aiContextHash
         )
     }
 }

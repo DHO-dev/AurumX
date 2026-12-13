@@ -62,6 +62,14 @@ data class AnalyzedArticleOutput(
     val isRelevantToXau: Boolean
 )
 
+data class AnalyzedCalendarOutput(
+    val id: String,
+    val bias: DirectionalBias,
+    val conviction: Int,
+    val summaryFr: String,
+    val scenarioFr: String
+)
+
 private data class ModelAttempt(
     val modelName: String,
     val thinkingLevel: String?,
@@ -211,6 +219,34 @@ class XauFundamentalAnalyzer {
                     )
                 )
             )
+    }
+
+    private val calendarAnalysisSchema: JSONObject by lazy {
+        val eventProps = JSONObject()
+            .put("id", JSONObject().put("type", "STRING").put("description", "Identifiant exact de l'événement"))
+            .put("bias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Direction probable sur XAUUSD selon Prév vs Préc ou Réel vs Prév"))
+            .put("conviction", JSONObject().put("type", "INTEGER").put("description", "Conviction directionnelle de 0 à 100"))
+            .put("summaryFr", JSONObject().put("type", "STRING").put("description", "Explication courte (1 phrase) du mécanisme macroéconomique sur XAUUSD"))
+            .put("scenarioFr", JSONObject().put("type", "STRING").put("description", "Règle scalping directe pour l'annonce (ex: Si Réel > Prév : BAISSIER XAU | Si Réel < Prév : HAUSSIER XAU)"))
+
+        val eventItemSchema = JSONObject()
+            .put("type", "OBJECT")
+            .put("properties", eventProps)
+            .put("required", JSONArray(listOf("id", "bias", "conviction", "summaryFr", "scenarioFr")))
+
+        JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject().put(
+                    "events",
+                    JSONObject()
+                        .put("type", "ARRAY")
+                        .put("items", eventItemSchema)
+                        .put("description", "Analyses directionnelles XAUUSD par événement calendrier")
+                )
+            )
+            .put("required", JSONArray(listOf("events")))
     }
 
     private fun buildRequestPayload(
@@ -562,5 +598,64 @@ class XauFundamentalAnalyzer {
             analyzedArticleCount = topArticles.size,
             sourceHash = sourceHash
         )
+    }
+
+    suspend fun analyzeCalendarEvents(
+        events: List<EconomicEvent>,
+        apiKey: String
+    ): List<AnalyzedCalendarOutput> {
+        if (events.isEmpty()) return emptyList()
+
+        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'UTC'", Locale.FRANCE).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+
+        val prompt = buildString {
+            appendLine("Analyse les annonces économiques majeures suivantes (NFP, CPI, PCE, FOMC, Fed, PIB, ISM, banques centrales) exclusivement pour anticiper leur direction sur l'or (XAUUSD) en scalping.")
+            appendLine("Consignes précises :")
+            appendLine("- Retourne une entrée par événement avec le même `id` exact.")
+            appendLine("- Si le chiffre `Réel` est déjà publié : base le biais sur l'écart réel entre `Réel` et `Prévision` (surprise hawkish/USD fort -> BAISSIER XAUUSD ; surprise dovish/USD faible -> HAUSSIER XAUUSD).")
+            appendLine("- Si l'annonce est à venir (`Réel` absent) : évalue le biais attendu selon `Prévision` vs `Précédent` (ou `NEUTRE` si attente en ligne / binaire comme FOMC) et indique dans `scenarioFr` la règle exacte de déclenchement (ex: 'Si Réel < Prév → HAUSSIER XAU | Si Réel > Prév → BAISSIER XAU', ou pour chômage 'Si Réel > Prév → HAUSSIER XAU | Si Réel < Prév → BAISSIER XAU').")
+            appendLine("- Fais très attention à la logique inverse du taux de chômage / inscriptions chômage (chômage en hausse = économie plus faible = HAUSSIER XAUUSD) vs inflation/NFP/PIB/taux (plus fort = hawkish = BAISSIER XAUUSD).")
+            appendLine("- Ne jamais inventer de chiffres absents.")
+            appendLine()
+            events.forEach { ev ->
+                appendLine("---")
+                appendLine("id: ${ev.id}")
+                appendLine("devise: ${ev.country}")
+                appendLine("impact: ${ev.impact.labelFr}")
+                appendLine("date: ${timeFmt.format(Date(ev.scheduledAtEpochMs))}")
+                appendLine("titre: ${ev.title}")
+                appendLine("réel: ${ev.actual.ifBlank { "Non publié" }}")
+                appendLine("prévision: ${ev.forecast.ifBlank { "N/D" }}")
+                appendLine("précédent: ${ev.previous.ifBlank { "N/D" }}")
+            }
+        }
+
+        val jsonText = executeGenerateContent(
+            apiKey = apiKey,
+            userPrompt = prompt,
+            responseSchema = calendarAnalysisSchema,
+            maxOutputTokens = 4096
+        )
+
+        val root = JSONObject(jsonText)
+        val arr = root.optJSONArray("events") ?: return emptyList()
+        val results = mutableListOf<AnalyzedCalendarOutput>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").trim()
+            if (id.isEmpty()) continue
+            results.add(
+                AnalyzedCalendarOutput(
+                    id = id,
+                    bias = DirectionalBias.fromRaw(obj.optString("bias")),
+                    conviction = obj.optInt("conviction", 50).coerceIn(0, 100),
+                    summaryFr = obj.optString("summaryFr").trim(),
+                    scenarioFr = obj.optString("scenarioFr").trim()
+                )
+            )
+        }
+        return results
     }
 }

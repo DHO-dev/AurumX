@@ -12,7 +12,7 @@ import androidx.room.RoomDatabase
         SourceHealthEntity::class,
         SessionSynthesisEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AurumDatabase : RoomDatabase() {

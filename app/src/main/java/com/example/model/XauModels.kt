@@ -221,7 +221,13 @@ data class EconomicEvent(
     val scheduledAtEpochMs: Long,
     val forecast: String,
     val previous: String,
-    val actual: String
+    val actual: String,
+    val aiBias: DirectionalBias? = null,
+    val aiConviction: Int = 0,
+    val aiSummaryFr: String = "",
+    val aiScenarioFr: String = "",
+    val isAiAnalyzed: Boolean = false,
+    val aiContextHash: String = ""
 )
 
 data class MacroDriverStatus(
