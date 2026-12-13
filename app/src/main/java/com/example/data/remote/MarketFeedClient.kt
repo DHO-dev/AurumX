@@ -64,6 +64,42 @@ object XauRelevanceFilter {
     }
 }
 
+object XauCalendarFilter {
+    private val usdNoiseRegex = Regex(
+        pattern = "\\b(crude oil inventories|natural gas storage|rig count|beef|pork)\\b",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+
+    private val usdKeyDriversRegex = Regex(
+        pattern = "\\b(fomc|fed|powell|cpi|pce|ppi|nfp|non-farm|payroll|unemployment|jobless|gdp|ism|pmi|retail sales|adp|jolts|treasury|rate|inflation|beige book|michigan)\\b",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+
+    private val dxyCentralBankRegex = Regex(
+        pattern = "\\b(interest rate|monetary policy|ecb|lagarde|boe|bailey|boj|ueda|press conference|refinancing rate|bank rate|policy rate)\\b",
+        options = setOf(RegexOption.IGNORE_CASE)
+    )
+
+    fun isImpactfulForXau(country: String, title: String, impact: EventImpact): Boolean {
+        val code = country.trim().uppercase(Locale.US)
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return false
+
+        if (code == "USD") {
+            if (usdNoiseRegex.containsMatchIn(cleanTitle)) return false
+            return impact == EventImpact.HIGH ||
+                impact == EventImpact.MEDIUM ||
+                usdKeyDriversRegex.containsMatchIn(cleanTitle)
+        }
+
+        if (code in setOf("EUR", "GBP", "JPY") && impact == EventImpact.HIGH) {
+            return dxyCentralBankRegex.containsMatchIn(cleanTitle)
+        }
+
+        return false
+    }
+}
+
 class MarketFeedClient {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -209,10 +245,6 @@ class MarketFeedClient {
 
                 val arr = JSONArray(body)
                 val relevantEvents = mutableListOf<EconomicEvent>()
-                val centralBankKeywords = listOf(
-                    "rate", "fomc", "fed", "ecb", "boe", "boj", "snb", "cpi", "pce",
-                    "gdp", "pmi", "ism", "payrolls", "employment", "lagarde", "powell", "bailey"
-                )
 
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
@@ -225,12 +257,7 @@ class MarketFeedClient {
                     val actual = obj.optString("actual", "")
 
                     val impact = EventImpact.fromRaw(impactRaw)
-                    val titleLower = title.lowercase(Locale.US)
-                    val isXauRelevant = country == "USD" ||
-                        (impact == EventImpact.HIGH && country in setOf("EUR", "GBP", "JPY", "CHF", "CNY")) ||
-                        centralBankKeywords.any { it in titleLower }
-
-                    if (!isXauRelevant || title.isBlank()) continue
+                    if (!XauCalendarFilter.isImpactfulForXau(country, title, impact)) continue
 
                     val epochMs = RssFeedParser.parseDateToEpoch(dateStr) ?: continue
                     relevantEvents.add(

@@ -68,7 +68,7 @@ fun CalendarScreen(
                 color = marketColors.goldAccent
             )
             Text(
-                text = "Événements USD et décisions de banques centrales susceptibles de provoquer une forte volatilité sur l'or.",
+                text = "Uniquement les annonces impactant XAUUSD : macro USD (Fed, CPI, PCE, NFP, PIB…) et décisions de taux majeures (BCE, BoE, BoJ).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

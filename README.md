@@ -3,7 +3,7 @@
 Application Android (Kotlin + Jetpack Compose + Material 3) dédiée exclusivement à l'analyse fondamentale en temps réel du marché de l'or (**XAUUSD**) :
 
 - Collecte continue de flux d'actualités financières fiables, cotation de référence (`GC=F`) et calendrier économique filtré XAUUSD.
-- Analyse fondamentale structurée par IA via l'API **Gemini** (`gemini-4-hydrogen` avec repli automatique sur `gemini-3.5-flash-lite` puis `gemini-2.5-flash`) : résumé court, biais (`HAUSSIER`, `BAISSIER`, `NEUTRE`), conviction, raison économique, horizon scalping et facteurs macroéconomiques.
+- Analyse fondamentale structurée par IA via l'API **Gemini** (`gemini-4-hydrogen` avec repli automatique sur `gemini-3.8-flash` puis `gemini-3.5-flash-lite`) : résumé court, biais (`HAUSSIER`, `BAISSIER`, `NEUTRE`), conviction, raison économique, horizon scalping et facteurs macroéconomiques.
 - Transparence totale : état de chaque source affiché en temps réel, aucune donnée de marché inventée, et avertissement permanent qu'il s'agit d'une aide à l'analyse (pas d'un conseil financier).
 
 ## Configurer votre clé API Gemini (sans expiration)

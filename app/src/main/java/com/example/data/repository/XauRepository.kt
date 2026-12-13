@@ -17,8 +17,10 @@ import com.example.data.local.SourceHealthEntity
 import com.example.data.local.UserSettings
 import com.example.data.remote.MarketFeedClient
 import com.example.data.remote.RssFeedParser
+import com.example.data.remote.XauCalendarFilter
 import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
+import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
@@ -70,7 +72,10 @@ class XauRepository(
         .map { list -> list.map { it.toDomain() } }
 
     val calendarEvents: Flow<List<EconomicEvent>> = dao.observeCalendarEvents()
-        .map { list -> list.map { it.toDomain() } }
+        .map { list ->
+            list.map { it.toDomain() }
+                .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
+        }
 
     val sourceHealth: Flow<List<SourceHealth>> = dao.observeSourceHealth()
         .map { list -> list.map { it.toDomain() } }
@@ -131,9 +136,13 @@ class XauRepository(
             val calSrc = NewsSourceCatalog.calendarSource
             val cachedCalendarSnapshot = dao.getCalendarEventsSnapshot()
             val cachedCalHealth = dao.getSourceHealthById(calSrc.id)?.toDomain()
+            val cachedEventsValid = cachedCalendarSnapshot.all {
+                XauCalendarFilter.isImpactfulForXau(it.country, it.title, EventImpact.fromRaw(it.impact))
+            }
             val calendarCacheFresh = cachedCalHealth != null &&
                 cachedCalHealth.availability == SourceAvailability.ONLINE &&
                 cachedCalendarSnapshot.isNotEmpty() &&
+                cachedEventsValid &&
                 (now - cachedCalHealth.lastCheckedEpochMs) < CALENDAR_CACHE_TTL_MS
 
             val (newsResults, calendarResult, quoteResult) = coroutineScope {

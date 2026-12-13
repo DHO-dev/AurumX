@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -83,8 +84,9 @@ class XauFundamentalAnalyzer {
 
     private val modelChain = listOf(
         ModelAttempt(modelName = "gemini-4-hydrogen", thinkingLevel = "LOW", timeoutMs = 25_000L),
+        ModelAttempt(modelName = "gemini-3.8-flash", thinkingLevel = "LOW", timeoutMs = 30_000L),
         ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = "MINIMAL", timeoutMs = 30_000L),
-        ModelAttempt(modelName = "gemini-2.5-flash", thinkingLevel = null, timeoutMs = 35_000L)
+        ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = null, timeoutMs = 35_000L)
     )
 
     private val systemPromptText = """
@@ -380,6 +382,7 @@ class XauFundamentalAnalyzer {
                         val bodyStr = response.body?.string().orEmpty()
                         if (!response.isSuccessful) {
                             val details = extractApiErrorDetails(bodyStr)
+                            Log.w(TAG, "Model ${attempt.modelName} HTTP ${response.code}: $details")
                             val err = GeminiApiException(
                                 httpCode = response.code,
                                 message = formatHttpErrorFr(response.code, details)
@@ -402,6 +405,9 @@ class XauFundamentalAnalyzer {
             } catch (e: RetryableModelException) {
                 Log.w(TAG, "Model ${attempt.modelName} hit fallback-eligible error: ${e.causeError.message}")
                 lastException = e.causeError
+                if (e.causeError.httpCode in setOf(429, 503) && index < modelChain.lastIndex) {
+                    delay(1_200L)
+                }
             } catch (e: GeminiApiException) {
                 throw e
             } catch (e: IOException) {
