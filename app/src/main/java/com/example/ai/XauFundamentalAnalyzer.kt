@@ -91,9 +91,9 @@ class XauFundamentalAnalyzer {
         .build()
 
     private val modelChain = listOf(
-        ModelAttempt(modelName = "gemini-4-hydrogen", thinkingLevel = "LOW", timeoutMs = 25_000L),
-        ModelAttempt(modelName = "gemini-3.8-flash", thinkingLevel = "LOW", timeoutMs = 30_000L),
-        ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = "MINIMAL", timeoutMs = 30_000L),
+        ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = "LOW", timeoutMs = 22_000L),
+        ModelAttempt(modelName = "gemini-3.8-flash", thinkingLevel = "LOW", timeoutMs = 28_000L),
+        ModelAttempt(modelName = "gemini-4-hydrogen", thinkingLevel = "LOW", timeoutMs = 30_000L),
         ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = null, timeoutMs = 35_000L)
     )
 
@@ -441,8 +441,8 @@ class XauFundamentalAnalyzer {
             } catch (e: RetryableModelException) {
                 Log.w(TAG, "Model ${attempt.modelName} hit fallback-eligible error: ${e.causeError.message}")
                 lastException = e.causeError
-                if (e.causeError.httpCode in setOf(429, 503) && index < modelChain.lastIndex) {
-                    delay(1_200L)
+                if (e.causeError.httpCode in setOf(429, 500, 502, 503, 504) && index < modelChain.lastIndex) {
+                    delay(1_500L * (index + 1))
                 }
             } catch (e: GeminiApiException) {
                 throw e

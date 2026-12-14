@@ -33,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -366,7 +367,11 @@ class XauRepository(
                 }
                 .take(10)
 
+            var ranAiCallInThisSync = unanalyzedItems.isNotEmpty()
+
             if (eventsNeedingAi.isNotEmpty() && aiError == null) {
+                if (ranAiCallInThisSync) delay(350L)
+                ranAiCallInThisSync = true
                 _syncProgress.value = SyncProgress.AnalyzingCalendar(eventsNeedingAi.size)
                 try {
                     val calAnalyses = analyzer.analyzeCalendarEvents(eventsNeedingAi, effectiveApiKey)
@@ -415,6 +420,7 @@ class XauRepository(
                     (now - cachedSynthesis.generatedAtEpochMs) < SYNTHESIS_CACHE_TTL_MS
 
                 if (forceReanalyzeSynthesis || !cacheValid) {
+                    if (ranAiCallInThisSync) delay(350L)
                     _syncProgress.value = SyncProgress.SynthesizingSession
                     try {
                         val synthesis = analyzer.synthesizeSession(

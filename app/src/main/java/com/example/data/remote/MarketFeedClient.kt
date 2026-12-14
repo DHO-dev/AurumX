@@ -312,6 +312,12 @@ class MarketFeedClient {
         val changePct: Double
     )
 
+    private data class YahooQuoteSnapshot(
+        val price: Double,
+        val prevClose: Double,
+        val changePct: Double
+    )
+
     private fun fetchSwissquoteSpotMid(url: String): Double? {
         val request = Request.Builder()
             .url(url)
@@ -349,8 +355,10 @@ class MarketFeedClient {
     private fun fetchGoldPriceOrgSpot(): GoldPriceOrgSnapshot? {
         val request = Request.Builder()
             .url("https://data-asg.goldprice.org/dbXRates/USD")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
-            .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", "https://goldprice.org/")
+            .header("Origin", "https://goldprice.org")
             .build()
 
         client.newCall(request).execute().use { response ->
@@ -361,8 +369,61 @@ class MarketFeedClient {
             val price = item.optDouble("xauPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
             val prevClose = item.optDouble("xauClose", Double.NaN)
-            val pcXau = item.optDouble("pcXau", 0.0).let { if (it.isNaN()) 0.0 else it }
-            return GoldPriceOrgSnapshot(price = price, prevClose = prevClose, changePct = pcXau)
+            val pcXau = item.optDouble("pcXau", Double.NaN)
+            val changePct = when {
+                !pcXau.isNaN() -> pcXau
+                !prevClose.isNaN() && prevClose > 0.0 -> ((price - prevClose) / prevClose) * 100.0
+                else -> 0.0
+            }
+            return GoldPriceOrgSnapshot(price = price, prevClose = prevClose, changePct = changePct)
+        }
+    }
+
+    private fun fetchYahooChartQuote(symbol: String): YahooQuoteSnapshot? {
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=5m&range=1d"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("Accept", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val meta = JSONObject(body)
+                .optJSONObject("chart")
+                ?.optJSONArray("result")
+                ?.optJSONObject(0)
+                ?.optJSONObject("meta")
+                ?: return null
+            val price = meta.optDouble("regularMarketPrice", Double.NaN)
+            if (price.isNaN() || price <= 0.0) return null
+            val prevClose = meta.optDouble("previousClose", Double.NaN)
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
+            val changePct = if (!prevClose.isNaN() && prevClose > 0.0) {
+                ((price - prevClose) / prevClose) * 100.0
+            } else {
+                Double.NaN
+            }
+            return YahooQuoteSnapshot(price = price, prevClose = prevClose, changePct = changePct)
+        }
+    }
+
+    private fun fetchStooqSpotOpen(): Double? {
+        val request = Request.Builder()
+            .url("https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("Accept", "text/csv,text/plain,*/*")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val lines = response.body?.string().orEmpty().lines().filter { it.isNotBlank() }
+            if (lines.size < 2) return null
+            val cols = lines[1].split(",")
+            // Symbol,Date,Time,Open,High,Low,Close,Volume -> index 3 is Open
+            val open = cols.getOrNull(3)?.trim()?.toDoubleOrNull() ?: return null
+            return if (open > 0.0) open else null
         }
     }
 
@@ -385,7 +446,7 @@ class MarketFeedClient {
         val source = NewsSourceCatalog.goldQuoteSource
         val now = System.currentTimeMillis()
         try {
-            val (swissSpot, goldPriceOrg) = coroutineScope {
+            val (swissSpot, goldPriceOrg, yahooXauSpot) = coroutineScope {
                 val swissDeferred = async {
                     runCatching { fetchSwissquoteSpotMid(source.feedUrl) }
                         .onFailure { Log.w(TAG, "Swissquote XAUUSD spot fetch failed", it) }
@@ -396,20 +457,44 @@ class MarketFeedClient {
                         .onFailure { Log.w(TAG, "GoldPrice.org XAUUSD spot fetch failed", it) }
                         .getOrNull()
                 }
-                swissDeferred.await() to gpDeferred.await()
+                val yahooSpotDeferred = async {
+                    runCatching { fetchYahooChartQuote("XAUUSD=X") }
+                        .onFailure { Log.w(TAG, "Yahoo XAUUSD=X fetch failed", it) }
+                        .getOrNull()
+                }
+                Triple(swissDeferred.await(), gpDeferred.await(), yahooSpotDeferred.await())
+            }
+
+            // Compute reliable reference close / daily % change if GoldPrice.org and Yahoo XAUUSD=X lacked prevClose
+            val stooqOpen = if (goldPriceOrg?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null &&
+                yahooXauSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null
+            ) {
+                runCatching { fetchStooqSpotOpen() }.getOrNull()
+            } else {
+                null
+            }
+
+            fun resolveChangePct(liveSpot: Double): Double {
+                val gpPrev = goldPriceOrg?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (gpPrev != null) return ((liveSpot - gpPrev) / gpPrev) * 100.0
+                if (goldPriceOrg != null && !goldPriceOrg.changePct.isNaN() && goldPriceOrg.changePct != 0.0) {
+                    return goldPriceOrg.changePct
+                }
+                val yhPrev = yahooXauSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (yhPrev != null) return ((liveSpot - yhPrev) / yhPrev) * 100.0
+                if (stooqOpen != null && stooqOpen > 0.0) return ((liveSpot - stooqOpen) / stooqOpen) * 100.0
+                val gcPct = runCatching { fetchYahooChartQuote("GC=F")?.changePct }
+                    .getOrNull()
+                    ?.takeIf { !it.isNaN() }
+                return gcPct ?: 0.0
             }
 
             val quote = when {
                 swissSpot != null -> {
-                    val changePct = if (goldPriceOrg != null && !goldPriceOrg.prevClose.isNaN() && goldPriceOrg.prevClose > 0.0) {
-                        ((swissSpot - goldPriceOrg.prevClose) / goldPriceOrg.prevClose) * 100.0
-                    } else {
-                        goldPriceOrg?.changePct ?: 0.0
-                    }
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
                         price = swissSpot,
-                        changePercent = changePct,
+                        changePercent = resolveChangePct(swissSpot),
                         updatedAtEpochMs = now,
                         sourceName = "Swissquote Spot XAU/USD"
                     )
@@ -418,9 +503,18 @@ class MarketFeedClient {
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
                         price = goldPriceOrg.price,
-                        changePercent = goldPriceOrg.changePct,
+                        changePercent = resolveChangePct(goldPriceOrg.price),
                         updatedAtEpochMs = now,
                         sourceName = "GoldPrice.org Spot"
+                    )
+                }
+                yahooXauSpot != null -> {
+                    GoldSpotQuote(
+                        symbol = "XAUUSD Spot",
+                        price = yahooXauSpot.price,
+                        changePercent = resolveChangePct(yahooXauSpot.price),
+                        updatedAtEpochMs = now,
+                        sourceName = "Yahoo Spot XAUUSD=X"
                     )
                 }
                 else -> {
@@ -429,7 +523,7 @@ class MarketFeedClient {
                         GoldSpotQuote(
                             symbol = "XAUUSD Spot",
                             price = fallbackPrice,
-                            changePercent = 0.0,
+                            changePercent = resolveChangePct(fallbackPrice),
                             updatedAtEpochMs = now,
                             sourceName = "Gold-API Spot"
                         )
