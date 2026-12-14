@@ -44,7 +44,8 @@ import kotlinx.coroutines.flow.map
 private const val TAG = "XauRepository"
 private const val SYNTHESIS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 min cache to limit AI API costs
 private const val CALENDAR_CACHE_TTL_MS = 15 * 60 * 1000L // 15 min cache to prevent HTTP 429 on FairEconomy
-private const val MAX_NEW_ARTICLES_PER_BATCH = 8
+private const val MAX_NEW_ARTICLES_PER_BATCH = 5
+private const val AI_INTER_CALL_SPACING_MS = 650L
 private const val ARTICLE_RETENTION_MS = 48 * 60 * 60 * 1000L
 
 sealed interface SyncProgress {
@@ -253,7 +254,9 @@ class XauRepository(
                 cached == null || !cached.isAnalyzed
             }.take(MAX_NEW_ARTICLES_PER_BATCH)
 
-            var aiError: String? = null
+            var batchError: String? = null
+            var calendarError: String? = null
+            var synthesisError: String? = null
             var analyzedCount = 0
 
             // Persist newly discovered raw items immediately so nothing is lost even if AI fails
@@ -324,7 +327,7 @@ class XauRepository(
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "AI batch analysis failed", e)
-                    aiError = "Analyse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
+                    batchError = "Analyse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
                     val failedEntities = unanalyzedItems.map { raw ->
                         ArticleEntity.fromDomain(
                             NewsArticle(
@@ -369,8 +372,8 @@ class XauRepository(
 
             var ranAiCallInThisSync = unanalyzedItems.isNotEmpty()
 
-            if (eventsNeedingAi.isNotEmpty() && aiError == null) {
-                if (ranAiCallInThisSync) delay(350L)
+            if (eventsNeedingAi.isNotEmpty() && batchError == null) {
+                if (ranAiCallInThisSync) delay(AI_INTER_CALL_SPACING_MS)
                 ranAiCallInThisSync = true
                 _syncProgress.value = SyncProgress.AnalyzingCalendar(eventsNeedingAi.size)
                 try {
@@ -396,9 +399,7 @@ class XauRepository(
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Calendar AI analysis failed", e)
-                    if (aiError == null) {
-                        aiError = "Analyse calendrier IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
-                    }
+                    calendarError = "Analyse calendrier IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
                 }
             }
 
@@ -408,7 +409,7 @@ class XauRepository(
             val cachedEvents = dao.getCalendarEventsSnapshot().map { it.toDomain() }
                 .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
 
-            if (analyzedArticles.isNotEmpty() && aiError == null) {
+            if (analyzedArticles.isNotEmpty() && batchError == null) {
                 val sourceHash = RssFeedParser.stableId(
                     analyzedArticles.take(12).joinToString("|") { it.id } +
                         "#" +
@@ -420,7 +421,7 @@ class XauRepository(
                     (now - cachedSynthesis.generatedAtEpochMs) < SYNTHESIS_CACHE_TTL_MS
 
                 if (forceReanalyzeSynthesis || !cacheValid) {
-                    if (ranAiCallInThisSync) delay(350L)
+                    if (ranAiCallInThisSync) delay(AI_INTER_CALL_SPACING_MS)
                     _syncProgress.value = SyncProgress.SynthesizingSession
                     try {
                         val synthesis = analyzer.synthesizeSession(
@@ -434,13 +435,14 @@ class XauRepository(
                         throw e
                     } catch (e: Exception) {
                         Log.e(TAG, "Session synthesis failed", e)
-                        aiError = "Synthèse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
+                        synthesisError = "Synthèse IA indisponible : ${e.localizedMessage ?: "Erreur inconnue"}"
                     }
                 }
             }
 
             dao.pruneOldArticles(now - ARTICLE_RETENTION_MS)
-            RefreshOutcome(newArticlesAnalyzed = analyzedCount, aiErrorMessage = aiError)
+            val combinedAiError = batchError ?: synthesisError ?: calendarError
+            RefreshOutcome(newArticlesAnalyzed = analyzedCount, aiErrorMessage = combinedAiError)
         } finally {
             _syncProgress.value = SyncProgress.Idle
         }

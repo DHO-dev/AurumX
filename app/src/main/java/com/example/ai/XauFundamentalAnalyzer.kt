@@ -90,12 +90,167 @@ class XauFundamentalAnalyzer {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private val modelChain = listOf(
-        ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = "LOW", timeoutMs = 22_000L),
-        ModelAttempt(modelName = "gemini-3.8-flash", thinkingLevel = "LOW", timeoutMs = 28_000L),
-        ModelAttempt(modelName = "gemini-4-hydrogen", thinkingLevel = "LOW", timeoutMs = 30_000L),
-        ModelAttempt(modelName = "gemini-3.5-flash-lite", thinkingLevel = null, timeoutMs = 35_000L)
+    private val fallbackStaticModels = listOf(
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-2.5-flash-lite",
+        "gemini-flash-latest",
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-2.5-pro"
     )
+
+    @Volatile
+    private var cachedModelsKeyHash: Int = 0
+    @Volatile
+    private var cachedDiscoveredModels: List<String> = emptyList()
+    @Volatile
+    private var cachedModelsFetchedAtMs: Long = 0L
+
+    private fun preferredThinkingLevel(modelName: String): String? {
+        val lower = modelName.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("gemini-3.5-flash-lite") -> "MINIMAL"
+            lower.startsWith("gemini-3.1-flash-lite") -> "MINIMAL"
+            lower.startsWith("gemini-3") || lower.startsWith("gemini-4") -> "LOW"
+            else -> null
+        }
+    }
+
+    private fun rankModelPriority(modelName: String): Int {
+        val lower = modelName.lowercase(Locale.ROOT)
+        return when {
+            lower == "gemini-3.5-flash-lite" -> 10
+            lower.startsWith("gemini-3.5-flash-lite") -> 12
+            lower == "gemini-3.1-flash-lite-preview" -> 15
+            lower.startsWith("gemini-3.1-flash-lite") -> 17
+            lower == "gemini-3-flash-preview" || lower == "gemini-3-flash" -> 20
+            lower == "gemini-3.8-flash" -> 24
+            lower == "gemini-3.6-flash" -> 28
+            lower == "gemini-2.5-flash-lite" -> 32
+            lower.startsWith("gemini-2.5-flash-lite") -> 34
+            lower == "gemini-flash-lite-latest" -> 38
+            lower == "gemini-flash-latest" -> 42
+            lower == "gemini-4-hydrogen" -> 46
+            lower == "gemini-4-neon" -> 50
+            lower.startsWith("gemini-3.5-flash") -> 54
+            lower == "gemini-2.5-flash" -> 58
+            lower == "gemini-3.1-pro-preview" -> 64
+            lower == "gemini-2.5-pro" -> 68
+            lower == "gemini-4-carbon" -> 72
+            "flash-lite" in lower -> 76
+            "flash" in lower -> 82
+            "pro" in lower -> 88
+            else -> 95
+        }
+    }
+
+    private fun isEligibleTextModel(modelName: String): Boolean {
+        val lower = modelName.lowercase(Locale.ROOT)
+        if (!lower.startsWith("gemini-")) return false
+        val blockedTokens = listOf(
+            "embedding", "imagen", "veo", "tts", "native-audio", "audio",
+            "robotics", "computer-use", "customtools", "deep-research",
+            "live", "image", "aqa", "bisoci", "learnlm"
+        )
+        return blockedTokens.none { it in lower }
+    }
+
+    private suspend fun discoverModelChain(trimmedKey: String): List<ModelAttempt> {
+        val now = System.currentTimeMillis()
+        val keyHash = trimmedKey.hashCode()
+        val cached = cachedDiscoveredModels
+        val models = if (cached.isNotEmpty() && cachedModelsKeyHash == keyHash && (now - cachedModelsFetchedAtMs) < 10 * 60_000L) {
+            cached
+        } else {
+            val discovered = fetchAvailableGenerateContentModels(trimmedKey)
+            if (discovered.isNotEmpty()) {
+                cachedModelsKeyHash = keyHash
+                cachedDiscoveredModels = discovered
+                cachedModelsFetchedAtMs = now
+                discovered
+            } else {
+                fallbackStaticModels
+            }
+        }
+
+        val ranked = models.distinct().sortedBy { rankModelPriority(it) }.take(7)
+        val attempts = ranked.mapIndexed { idx, name ->
+            ModelAttempt(
+                modelName = name,
+                thinkingLevel = preferredThinkingLevel(name),
+                timeoutMs = if (idx == 0) 20_000L else 26_000L
+            )
+        }.toMutableList()
+
+        val topModel = ranked.firstOrNull()
+        if (topModel != null) {
+            attempts.add(
+                ModelAttempt(
+                    modelName = topModel,
+                    thinkingLevel = null,
+                    timeoutMs = 32_000L
+                )
+            )
+        }
+        return attempts
+    }
+
+    private suspend fun fetchAvailableGenerateContentModels(trimmedKey: String): List<String> {
+        val request = Request.Builder()
+            .url("$GEMINI_API_BASE?pageSize=100")
+            .header("x-goog-api-key", trimmedKey)
+            .get()
+            .build()
+
+        return try {
+            withTimeout(8_000L) {
+                primaryHttpClient.newCall(request).awaitResponse().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val details = extractApiErrorDetails(bodyStr)
+                        if (isKeyAuthenticationError(response.code, details)) {
+                            throw GeminiApiException(
+                                httpCode = response.code,
+                                message = formatHttpErrorFr(response.code, details)
+                            )
+                        }
+                        Log.w(TAG, "ListModels HTTP ${response.code}: $details")
+                        return@withTimeout emptyList()
+                    }
+                    val root = JSONObject(bodyStr)
+                    val arr = root.optJSONArray("models") ?: return@withTimeout emptyList()
+                    val result = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
+                        var supportsGenerate = false
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") {
+                                supportsGenerate = true
+                                break
+                            }
+                        }
+                        if (!supportsGenerate) continue
+                        val cleanName = obj.optString("name").removePrefix("models/").trim()
+                        if (cleanName.isNotEmpty() && isEligibleTextModel(cleanName)) {
+                            result.add(cleanName)
+                        }
+                    }
+                    Log.i(TAG, "Discovered ${result.size} active Gemini models: ${result.take(10).joinToString()}")
+                    result
+                }
+            }
+        } catch (e: GeminiApiException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "ListModels discovery failed, using static fallback list", e)
+            emptyList()
+        }
+    }
 
     private val systemPromptText = """
         Tu es un analyste fondamental senior spécialisé EXCLUSIVEMENT sur l'or (XAUUSD) pour le trading en scalping (style PolairyX).
@@ -394,6 +549,7 @@ class XauFundamentalAnalyzer {
             throw GeminiMissingKeyException()
         }
 
+        val modelChain = discoverModelChain(trimmedKey)
         var lastException: Exception? = null
 
         for ((index, attempt) in modelChain.withIndex()) {
@@ -435,23 +591,32 @@ class XauFundamentalAnalyzer {
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Model ${attempt.modelName} timed out after ${attempt.timeoutMs}ms; trying fallback", e)
-                lastException = GeminiApiException(null, "Délai dépassé sur ${attempt.modelName}.", e)
+                if (lastException == null) {
+                    lastException = GeminiApiException(null, "Délai dépassé sur ${attempt.modelName}.", e)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RetryableModelException) {
                 Log.w(TAG, "Model ${attempt.modelName} hit fallback-eligible error: ${e.causeError.message}")
-                lastException = e.causeError
+                val prevHttp = (lastException as? GeminiApiException)?.httpCode
+                if (lastException == null || e.causeError.httpCode != 404 || prevHttp !in setOf(429, 500, 502, 503, 504)) {
+                    lastException = e.causeError
+                }
                 if (e.causeError.httpCode in setOf(429, 500, 502, 503, 504) && index < modelChain.lastIndex) {
-                    delay(1_500L * (index + 1))
+                    delay(minOf(2_500L, 700L * (index + 1)))
                 }
             } catch (e: GeminiApiException) {
                 throw e
             } catch (e: IOException) {
                 Log.w(TAG, "Network/IO failure on ${attempt.modelName}", e)
-                lastException = GeminiApiException(null, "Erreur réseau vers Gemini : ${e.localizedMessage ?: "connexion interrompue"}.", e)
+                if (lastException == null) {
+                    lastException = GeminiApiException(null, "Erreur réseau vers Gemini : ${e.localizedMessage ?: "connexion interrompue"}.", e)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Unexpected failure on ${attempt.modelName}", e)
-                lastException = e
+                if (lastException == null) {
+                    lastException = e
+                }
             }
         }
 
