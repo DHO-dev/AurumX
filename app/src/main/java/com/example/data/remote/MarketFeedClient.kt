@@ -13,11 +13,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "MarketFeedClient"
@@ -315,7 +319,22 @@ class MarketFeedClient {
     private data class YahooQuoteSnapshot(
         val price: Double,
         val prevClose: Double,
+        val nySessionClose: Double,
         val changePct: Double
+    )
+
+    private data class TradingViewSpotSnapshot(
+        val symbol: String,
+        val price: Double,
+        val prevClose: Double,
+        val changePct: Double
+    )
+
+    private data class ParallelQuoteFetch(
+        val swissSpot: Double?,
+        val tvSpot: TradingViewSpotSnapshot?,
+        val goldPriceOrg: GoldPriceOrgSnapshot?,
+        val yahooXauSpot: YahooQuoteSnapshot?
     )
 
     private fun fetchSwissquoteSpotMid(url: String): Double? {
@@ -379,8 +398,81 @@ class MarketFeedClient {
         }
     }
 
-    private fun fetchYahooChartQuote(symbol: String): YahooQuoteSnapshot? {
-        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=5m&range=1d"
+    private fun fetchTradingViewXauSpot(): TradingViewSpotSnapshot? {
+        val tickers = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "FOREXCOM:XAUUSD")
+        val payload = JSONObject()
+            .put(
+                "symbols",
+                JSONObject()
+                    .put("tickers", JSONArray(tickers))
+                    .put("query", JSONObject().put("types", JSONArray()))
+            )
+            .put("columns", JSONArray(listOf("name", "close", "change", "open")))
+            .toString()
+
+        val request = Request.Builder()
+            .url("https://scanner.tradingview.com/forex/scan")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+            .header("Accept", "application/json")
+            .header("Origin", "https://www.tradingview.com")
+            .header("Referer", "https://www.tradingview.com/")
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body?.string().orEmpty()
+            val data = JSONObject(body).optJSONArray("data") ?: return null
+            val bySymbol = mutableMapOf<String, TradingViewSpotSnapshot>()
+            for (i in 0 until data.length()) {
+                val entry = data.optJSONObject(i) ?: continue
+                val sym = entry.optString("s")
+                val cols = entry.optJSONArray("d") ?: continue
+                val close = cols.optDouble(1, Double.NaN)
+                val change = cols.optDouble(2, Double.NaN)
+                if (close.isNaN() || close <= 0.0 || change.isNaN()) continue
+                val factor = 1.0 + (change / 100.0)
+                val prevClose = if (factor > 0.0) close / factor else Double.NaN
+                bySymbol[sym] = TradingViewSpotSnapshot(
+                    symbol = sym,
+                    price = close,
+                    prevClose = prevClose,
+                    changePct = change
+                )
+            }
+            return tickers.firstNotNullOfOrNull { bySymbol[it] } ?: bySymbol.values.firstOrNull()
+        }
+    }
+
+    /**
+     * Returns the epoch ms of the reference close used by Forex/XAUUSD brokers (17:00 America/New_York).
+     */
+    private fun computeLastForexSessionCloseMs(nowMs: Long): Long {
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val cal = Calendar.getInstance(nyTz).apply { timeInMillis = nowMs }
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+
+        val daysBack = when {
+            dow == Calendar.SUNDAY && hour >= 17 -> 2 // Active Mon session -> prev close was Fri 17:00 NY
+            dow == Calendar.MONDAY && hour < 17 -> 3  // Active Mon session -> prev close was Fri 17:00 NY
+            dow == Calendar.SUNDAY -> 3               // Weekend -> Thu 17:00 NY (prev close of Fri)
+            dow == Calendar.SATURDAY -> 2             // Weekend -> Thu 17:00 NY
+            dow == Calendar.FRIDAY && hour >= 17 -> 1 // Weekend just started -> Thu 17:00 NY
+            hour >= 17 -> 0                           // New daily session opened today at 17:00 NY
+            else -> 1                                 // Yesterday 17:00 NY
+        }
+
+        cal.add(Calendar.DAY_OF_YEAR, -daysBack)
+        cal.set(Calendar.HOUR_OF_DAY, 17)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    private fun fetchYahooChartQuote(symbol: String, nowMs: Long = System.currentTimeMillis()): YahooQuoteSnapshot? {
+        val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1h&range=5d"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
@@ -390,22 +482,52 @@ class MarketFeedClient {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body?.string().orEmpty()
-            val meta = JSONObject(body)
+            val result = JSONObject(body)
                 .optJSONObject("chart")
                 ?.optJSONArray("result")
                 ?.optJSONObject(0)
-                ?.optJSONObject("meta")
                 ?: return null
+            val meta = result.optJSONObject("meta") ?: return null
             val price = meta.optDouble("regularMarketPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
             val prevClose = meta.optDouble("previousClose", Double.NaN)
                 .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
-            val changePct = if (!prevClose.isNaN() && prevClose > 0.0) {
-                ((price - prevClose) / prevClose) * 100.0
+
+            var nySessionClose = Double.NaN
+            val timestamps = result.optJSONArray("timestamp")
+            val closes = result.optJSONObject("indicators")
+                ?.optJSONArray("quote")
+                ?.optJSONObject(0)
+                ?.optJSONArray("close")
+            if (timestamps != null && closes != null) {
+                val targetCloseMs = computeLastForexSessionCloseMs(nowMs)
+                for (i in 0 until minOf(timestamps.length(), closes.length())) {
+                    val barStartMs = timestamps.optLong(i, 0L) * 1000L
+                    val barClose = closes.optDouble(i, Double.NaN)
+                    if (barStartMs in (targetCloseMs - 8 * 3_600_000L)..(targetCloseMs - 1L) &&
+                        !barClose.isNaN() && barClose > 0.0
+                    ) {
+                        nySessionClose = barClose
+                    }
+                }
+            }
+
+            val refClose = when {
+                !nySessionClose.isNaN() && nySessionClose > 0.0 -> nySessionClose
+                !prevClose.isNaN() && prevClose > 0.0 -> prevClose
+                else -> Double.NaN
+            }
+            val changePct = if (!refClose.isNaN() && refClose > 0.0) {
+                ((price - refClose) / refClose) * 100.0
             } else {
                 Double.NaN
             }
-            return YahooQuoteSnapshot(price = price, prevClose = prevClose, changePct = changePct)
+            return YahooQuoteSnapshot(
+                price = price,
+                prevClose = prevClose,
+                nySessionClose = nySessionClose,
+                changePct = changePct
+            )
         }
     }
 
@@ -446,10 +568,15 @@ class MarketFeedClient {
         val source = NewsSourceCatalog.goldQuoteSource
         val now = System.currentTimeMillis()
         try {
-            val (swissSpot, goldPriceOrg, yahooXauSpot) = coroutineScope {
+            val fetched = coroutineScope {
                 val swissDeferred = async {
                     runCatching { fetchSwissquoteSpotMid(source.feedUrl) }
                         .onFailure { Log.w(TAG, "Swissquote XAUUSD spot fetch failed", it) }
+                        .getOrNull()
+                }
+                val tvDeferred = async {
+                    runCatching { fetchTradingViewXauSpot() }
+                        .onFailure { Log.w(TAG, "TradingView XAUUSD spot fetch failed", it) }
                         .getOrNull()
                 }
                 val gpDeferred = async {
@@ -458,61 +585,100 @@ class MarketFeedClient {
                         .getOrNull()
                 }
                 val yahooSpotDeferred = async {
-                    runCatching { fetchYahooChartQuote("XAUUSD=X") }
+                    runCatching { fetchYahooChartQuote("XAUUSD=X", now) }
                         .onFailure { Log.w(TAG, "Yahoo XAUUSD=X fetch failed", it) }
                         .getOrNull()
                 }
-                Triple(swissDeferred.await(), gpDeferred.await(), yahooSpotDeferred.await())
+                ParallelQuoteFetch(
+                    swissSpot = swissDeferred.await(),
+                    tvSpot = tvDeferred.await(),
+                    goldPriceOrg = gpDeferred.await(),
+                    yahooXauSpot = yahooSpotDeferred.await()
+                )
             }
 
-            // Compute reliable reference close / daily % change if GoldPrice.org and Yahoo XAUUSD=X lacked prevClose
-            val stooqOpen = if (goldPriceOrg?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null &&
-                yahooXauSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null
-            ) {
+            val swissPrice = fetched.swissSpot
+            val tvData = fetched.tvSpot
+            val gpData = fetched.goldPriceOrg
+            val yahooData = fetched.yahooXauSpot
+
+            // Compute reliable NY-session reference close when TradingView and Yahoo lack it
+            val needsStooqFallback = tvData == null &&
+                yahooData?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 } == null &&
+                yahooData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null
+            val stooqOpen = if (needsStooqFallback) {
                 runCatching { fetchStooqSpotOpen() }.getOrNull()
             } else {
                 null
             }
 
             fun resolveChangePct(liveSpot: Double): Double {
-                val gpPrev = goldPriceOrg?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (gpPrev != null) return ((liveSpot - gpPrev) / gpPrev) * 100.0
-                if (goldPriceOrg != null && !goldPriceOrg.changePct.isNaN() && goldPriceOrg.changePct != 0.0) {
-                    return goldPriceOrg.changePct
+                // 1. TradingView (OANDA / FX_IDC / FOREXCOM) uses the standard 17:00 NY Forex daily close
+                val tvPrev = tvData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (tvPrev != null) {
+                    return ((liveSpot - tvPrev) / tvPrev) * 100.0
                 }
-                val yhPrev = yahooXauSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (yhPrev != null) return ((liveSpot - yhPrev) / yhPrev) * 100.0
-                if (stooqOpen != null && stooqOpen > 0.0) return ((liveSpot - stooqOpen) / stooqOpen) * 100.0
-                val gcPct = runCatching { fetchYahooChartQuote("GC=F")?.changePct }
+                if (tvData != null && !tvData.changePct.isNaN()) {
+                    return tvData.changePct
+                }
+                // 2. Yahoo XAUUSD=X bar close at 17:00 NY session rollover
+                val yhNyClose = yahooData?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (yhNyClose != null) {
+                    return ((liveSpot - yhNyClose) / yhNyClose) * 100.0
+                }
+                // 3. Yahoo XAUUSD=X metadata previousClose
+                val yhPrev = yahooData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (yhPrev != null) {
+                    return ((liveSpot - yhPrev) / yhPrev) * 100.0
+                }
+                // 4. Stooq daily open
+                if (stooqOpen != null && stooqOpen > 0.0) {
+                    return ((liveSpot - stooqOpen) / stooqOpen) * 100.0
+                }
+                // 5. Gold Futures GC=F % change
+                val gcPct = runCatching { fetchYahooChartQuote("GC=F", now)?.changePct }
                     .getOrNull()
                     ?.takeIf { !it.isNaN() }
-                return gcPct ?: 0.0
+                if (gcPct != null) return gcPct
+                // 6. GoldPrice.org last resort (can reflect delayed LBMA/NY midnight close)
+                val gpPrev = gpData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
+                if (gpPrev != null) return ((liveSpot - gpPrev) / gpPrev) * 100.0
+                return gpData?.changePct?.takeIf { !it.isNaN() } ?: 0.0
             }
 
             val quote = when {
-                swissSpot != null -> {
+                swissPrice != null -> {
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
-                        price = swissSpot,
-                        changePercent = resolveChangePct(swissSpot),
+                        price = swissPrice,
+                        changePercent = resolveChangePct(swissPrice),
                         updatedAtEpochMs = now,
                         sourceName = "Swissquote Spot XAU/USD"
                     )
                 }
-                goldPriceOrg != null -> {
+                tvData != null -> {
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
-                        price = goldPriceOrg.price,
-                        changePercent = resolveChangePct(goldPriceOrg.price),
+                        price = tvData.price,
+                        changePercent = tvData.changePct,
+                        updatedAtEpochMs = now,
+                        sourceName = tvData.symbol
+                    )
+                }
+                gpData != null -> {
+                    GoldSpotQuote(
+                        symbol = "XAUUSD Spot",
+                        price = gpData.price,
+                        changePercent = resolveChangePct(gpData.price),
                         updatedAtEpochMs = now,
                         sourceName = "GoldPrice.org Spot"
                     )
                 }
-                yahooXauSpot != null -> {
+                yahooData != null -> {
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
-                        price = yahooXauSpot.price,
-                        changePercent = resolveChangePct(yahooXauSpot.price),
+                        price = yahooData.price,
+                        changePercent = resolveChangePct(yahooData.price),
                         updatedAtEpochMs = now,
                         sourceName = "Yahoo Spot XAUUSD=X"
                     )
