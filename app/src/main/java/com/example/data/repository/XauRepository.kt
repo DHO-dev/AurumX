@@ -794,7 +794,7 @@ class XauRepository(
             } ?: "Aucune annonce majeure proche"
 
             val updatedLabel = quote?.updatedAtEpochMs?.takeIf { it > 0L }?.let {
-                "${TimeFormatters.formatClockTime(it)} EAT"
+                "${TimeFormatters.formatClockTimeWithSeconds(it)} EAT"
             } ?: "—"
 
             snapshotCache.saveWidgetSnapshot(

@@ -141,8 +141,12 @@ object XauCustomSoundPlayer {
     fun play(
         context: Context,
         filePath: String,
+        volumePercent: Int = 100,
         maxDurationMs: Long = DEFAULT_MAX_PLAY_MS
     ) {
+        val clampedVol = volumePercent.coerceIn(0, 100)
+        if (clampedVol == 0) return
+
         val file = File(filePath)
         if (!file.exists() || !file.canRead() || file.length() == 0L) {
             Log.w(TAG, "Custom sound file missing or unreadable: $filePath")
@@ -155,6 +159,8 @@ object XauCustomSoundPlayer {
             return
         }
 
+        val gain = clampedVol / 100f
+
         mainHandler.post {
             stopInternal()
             runCatching {
@@ -165,10 +171,14 @@ object XauCustomSoundPlayer {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build()
                     )
+                    setVolume(gain, gain)
                     setDataSource(file.absolutePath)
                     isLooping = false
                     setOnPreparedListener { mp ->
-                        runCatching { mp.start() }
+                        runCatching {
+                            mp.setVolume(gain, gain)
+                            mp.start()
+                        }
                         val stopTask = Runnable { stopInternal() }
                         stopRunnable = stopTask
                         mainHandler.postDelayed(stopTask, maxDurationMs)

@@ -29,7 +29,9 @@ data class UserSettings(
     val keepScreenOn: Boolean = false,
     val notificationSoundUri: String = "",
     val notificationSoundName: String = "Son par défaut",
-    val notificationChannelVersion: Int = 1
+    val notificationChannelVersion: Int = 1,
+    val notificationVolumePercent: Int = 100,
+    val widgetAutoRefreshEnabled: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -50,6 +52,8 @@ class SettingsStore(private val context: Context) {
         val NOTIFICATION_SOUND_URI = stringPreferencesKey("notification_sound_uri")
         val NOTIFICATION_SOUND_NAME = stringPreferencesKey("notification_sound_name")
         val NOTIFICATION_CHANNEL_VERSION = intPreferencesKey("notification_channel_version")
+        val NOTIFICATION_VOLUME_PERCENT = intPreferencesKey("notification_volume_percent")
+        val WIDGET_AUTO_REFRESH_ENABLED = booleanPreferencesKey("widget_auto_refresh_enabled")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -69,7 +73,9 @@ class SettingsStore(private val context: Context) {
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false,
             notificationSoundUri = prefs[Keys.NOTIFICATION_SOUND_URI] ?: "",
             notificationSoundName = prefs[Keys.NOTIFICATION_SOUND_NAME] ?: "Son par défaut",
-            notificationChannelVersion = prefs[Keys.NOTIFICATION_CHANNEL_VERSION] ?: 1
+            notificationChannelVersion = prefs[Keys.NOTIFICATION_CHANNEL_VERSION] ?: 1,
+            notificationVolumePercent = (prefs[Keys.NOTIFICATION_VOLUME_PERCENT] ?: 100).coerceIn(0, 100),
+            widgetAutoRefreshEnabled = prefs[Keys.WIDGET_AUTO_REFRESH_ENABLED] ?: true
         )
     }
 
@@ -142,5 +148,13 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.NOTIFICATION_CHANNEL_VERSION] = nextVersion
         }
         return nextVersion
+    }
+
+    suspend fun setNotificationVolumePercent(percent: Int) {
+        context.dataStore.edit { it[Keys.NOTIFICATION_VOLUME_PERCENT] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setWidgetAutoRefreshEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WIDGET_AUTO_REFRESH_ENABLED] = enabled }
     }
 }

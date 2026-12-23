@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -50,6 +52,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,6 +61,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -106,6 +111,8 @@ fun SourcesConfigScreen(
     onToggleLevelBreakAlerts: (Boolean) -> Unit,
     onSaveCustomPriceAlert: (Double?, Boolean) -> Unit,
     onSetNotificationSound: (String, String) -> Unit,
+    onSetNotificationVolume: (Int) -> Unit,
+    onToggleWidgetAutoRefresh: (Boolean) -> Unit,
     onResetDataUsage: () -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
     onClearCacheAndRefresh: () -> Unit,
@@ -128,6 +135,10 @@ fun SourcesConfigScreen(
     var draftAlertAbove by rememberSaveable { mutableStateOf(uiState.settings.customAlertAbove) }
     var alertFeedback by remember { mutableStateOf<String?>(null) }
     var soundFeedback by remember { mutableStateOf<String?>(null) }
+    var draftVolume by remember { mutableFloatStateOf(uiState.settings.notificationVolumePercent.toFloat()) }
+    LaunchedEffect(uiState.settings.notificationVolumePercent) {
+        draftVolume = uiState.settings.notificationVolumePercent.toFloat()
+    }
     var hasNotifPermission by remember {
         mutableStateOf(XauNotificationHelper.hasNotificationPermission(context))
     }
@@ -527,6 +538,29 @@ fun SourcesConfigScreen(
                             checked = uiState.settings.keepScreenOn,
                             onCheckedChange = onToggleKeepScreenOn,
                             modifier = Modifier.testTag("keep_screen_on_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mise à jour auto du widget (20 s)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Actualise Spot, % et session EAT toutes les 20 s écran allumé (~1 Ko/tick, pause week-end & écran éteint).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.widgetAutoRefreshEnabled,
+                            onCheckedChange = onToggleWidgetAutoRefresh,
+                            modifier = Modifier.testTag("widget_auto_refresh_switch")
                         )
                     }
 
@@ -1047,6 +1081,68 @@ fun SourcesConfigScreen(
                                     )
                                 }
                             }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (draftVolume <= 0f) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                        contentDescription = "Volume des notifications",
+                                        tint = marketColors.goldAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Volume des notifications",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                                Text(
+                                    text = "${draftVolume.toInt()}%",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = marketColors.goldAccent
+                                )
+                            }
+
+                            Slider(
+                                value = draftVolume,
+                                onValueChange = { draftVolume = it },
+                                onValueChangeFinished = {
+                                    val pct = draftVolume.toInt().coerceIn(0, 100)
+                                    onSetNotificationVolume(pct)
+                                    soundFeedback = "Volume réglé à $pct%."
+                                },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = marketColors.goldAccent,
+                                    activeTrackColor = marketColors.goldAccent,
+                                    inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notification_volume_slider")
+                            )
+
+                            Text(
+                                text = if (isCustomFile) {
+                                    "Appliqué directement à votre musique MP3 importée."
+                                } else {
+                                    "Ajuste le volume des alertes système Android (selon le mode Ne pas déranger)."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
                         OutlinedButton(

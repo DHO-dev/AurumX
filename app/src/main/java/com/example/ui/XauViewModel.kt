@@ -24,6 +24,7 @@ import com.example.model.SessionSynthesis
 import com.example.model.SourceHealth
 import com.example.model.TradingSessionHelper
 import com.example.notifications.XauNotificationHelper
+import com.example.widget.XauCoreWidgetProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -164,6 +165,15 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                 context = getApplication(),
                 soundUri = saved.notificationSoundUri,
                 channelVersion = saved.notificationChannelVersion
+            )
+            XauNotificationHelper.applyVolumeConfig(
+                context = getApplication(),
+                volumePercent = saved.notificationVolumePercent,
+                syncSystemStream = false
+            )
+            XauCoreWidgetProvider.setAutoRefreshEnabled(
+                context = getApplication(),
+                enabled = saved.widgetAutoRefreshEnabled
             )
         }
         refresh(forceSynthesis = false)
@@ -363,6 +373,28 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             repository.syncAllAlarms(
                 macroEnabled = uiState.value.settings.macroAlertsEnabled,
                 briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled
+            )
+        }
+    }
+
+    fun setNotificationVolumePercent(percent: Int) {
+        viewModelScope.launch {
+            val clamped = percent.coerceIn(0, 100)
+            repository.settingsStore.setNotificationVolumePercent(clamped)
+            XauNotificationHelper.applyVolumeConfig(
+                context = getApplication(),
+                volumePercent = clamped,
+                syncSystemStream = true
+            )
+        }
+    }
+
+    fun setWidgetAutoRefreshEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setWidgetAutoRefreshEnabled(enabled)
+            XauCoreWidgetProvider.setAutoRefreshEnabled(
+                context = getApplication(),
+                enabled = enabled
             )
         }
     }

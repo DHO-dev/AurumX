@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -48,6 +49,7 @@ object XauNotificationHelper {
     private const val KEY_SOUND_URI = "notification_sound_uri"
     private const val KEY_CHANNEL_VERSION = "notification_channel_version"
     private const val KEY_LAST_CREATED_VERSION = "last_created_channel_version"
+    private const val KEY_VOLUME_PERCENT = "notification_volume_percent"
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -64,6 +66,34 @@ object XauNotificationHelper {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_SOUND_URI, "")
             .orEmpty()
+    }
+
+    fun getStoredVolumePercent(context: Context): Int {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_VOLUME_PERCENT, 100)
+            .coerceIn(0, 100)
+    }
+
+    fun applyVolumeConfig(context: Context, volumePercent: Int, syncSystemStream: Boolean = false) {
+        val clamped = volumePercent.coerceIn(0, 100)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_VOLUME_PERCENT, clamped)
+            .apply()
+
+        if (syncSystemStream) {
+            val isCustomFile = getStoredSoundUri(context).startsWith(SOUND_FILE_PREFIX)
+            if (!isCustomFile) {
+                runCatching {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
+                    if (max > 0) {
+                        val target = kotlin.math.round((clamped / 100.0) * max).toInt().coerceIn(0, max)
+                        am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, target, 0)
+                    }
+                }
+            }
+        }
     }
 
     private fun getStoredChannelVersion(context: Context): Int {
@@ -230,7 +260,11 @@ object XauNotificationHelper {
 
         if (soundUriRaw.startsWith(SOUND_FILE_PREFIX)) {
             val filePath = soundUriRaw.removePrefix(SOUND_FILE_PREFIX)
-            XauCustomSoundPlayer.play(context, filePath)
+            XauCustomSoundPlayer.play(
+                context = context,
+                filePath = filePath,
+                volumePercent = getStoredVolumePercent(context)
+            )
         }
     }
 
