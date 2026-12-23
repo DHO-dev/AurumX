@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.local.DataUsageTracker
 import com.example.model.KeyMarketLevels
 import com.example.model.MacroConfluenceSnapshot
 import com.example.model.MacroQuote
@@ -32,6 +33,7 @@ class MacroConfluenceClient {
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
+        .addNetworkInterceptor(DataUsageTracker.networkInterceptor())
         .build()
 
     private data class TvTickerQuote(

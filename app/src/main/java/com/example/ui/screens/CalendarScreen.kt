@@ -45,6 +45,7 @@ import com.example.model.EventImpact
 import com.example.model.SourceAvailability
 import com.example.ui.AurumUiState
 import com.example.ui.components.CalendarDayTableHeader
+import com.example.ui.components.MacroSurpriseHistoryCard
 import com.example.ui.components.NewsLockoutBanner
 import com.example.ui.components.NextCatalystLiveBanner
 import com.example.ui.components.TimeFormatters
@@ -345,6 +346,10 @@ fun CalendarScreen(
                             }
                         }
                     }
+                }
+
+                item(key = "macro_surprise_history") {
+                    MacroSurpriseHistoryCard(events = xauEvents)
                 }
             }
         }

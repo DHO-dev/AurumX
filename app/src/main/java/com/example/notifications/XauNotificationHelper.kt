@@ -129,6 +129,16 @@ object XauNotificationHelper {
         )
     }
 
+    fun notifyPriceLevelAlert(context: Context, alertId: String, title: String, body: String) {
+        showNotification(
+            context = context,
+            channelId = CHANNEL_MACRO,
+            notificationId = 6000 + (alertId.hashCode() and 0x0FFF),
+            title = title,
+            body = body
+        )
+    }
+
     fun syncMacroEventAlarms(
         context: Context,
         events: List<EconomicEvent>,

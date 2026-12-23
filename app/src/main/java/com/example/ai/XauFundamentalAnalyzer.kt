@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.util.Log
+import com.example.data.local.DataUsageTracker
 import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.GoldSpotQuote
@@ -84,12 +85,14 @@ class XauFundamentalAnalyzer {
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .addNetworkInterceptor(DataUsageTracker.networkInterceptor())
         .build()
 
     private val fallbackHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .addNetworkInterceptor(DataUsageTracker.networkInterceptor())
         .build()
 
     private val fallbackStaticModels = listOf(

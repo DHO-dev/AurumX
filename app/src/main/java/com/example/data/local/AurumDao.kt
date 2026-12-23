@@ -47,6 +47,9 @@ interface AurumDao {
     @Query("SELECT * FROM source_health WHERE sourceId = :sourceId LIMIT 1")
     suspend fun getSourceHealthById(sourceId: String): SourceHealthEntity?
 
+    @Query("SELECT * FROM source_health")
+    suspend fun getSourceHealthSnapshot(): List<SourceHealthEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSourceHealth(items: List<SourceHealthEntity>)
 

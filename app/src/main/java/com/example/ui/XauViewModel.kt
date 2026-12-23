@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.ai.XauFundamentalAnalyzer
 import com.example.data.local.AurumDatabase
+import com.example.data.local.LocalSnapshotCache
 import com.example.data.local.SettingsStore
 import com.example.data.local.UserSettings
 import com.example.data.remote.MarketFeedClient
@@ -54,6 +55,7 @@ data class AurumUiState(
     val isSpotPollingActive: Boolean = false,
     val isEcoWeekendPaused: Boolean = false,
     val isSniperActive: Boolean = false,
+    val todayDataBytes: Long = 0L,
     val settings: UserSettings = UserSettings(),
     val filter: NewsFilterState = NewsFilterState(),
     val lastErrorMessage: String? = null,
@@ -69,12 +71,15 @@ private fun hasConfiguredBuildKey(): Boolean {
 
 class XauViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val snapshotCache = LocalSnapshotCache(application.applicationContext)
+
     private val repository: XauRepository = XauRepository(
         context = application.applicationContext,
         database = AurumDatabase.getInstance(application.applicationContext),
-        feedClient = MarketFeedClient(),
+        feedClient = MarketFeedClient(snapshotCache),
         analyzer = XauFundamentalAnalyzer(),
-        settingsStore = SettingsStore(application.applicationContext)
+        settingsStore = SettingsStore(application.applicationContext),
+        snapshotCache = snapshotCache
     )
 
     private val _filter = MutableStateFlow(NewsFilterState())
@@ -102,12 +107,12 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<AurumUiState> = combine(
         baseDataFlow,
         repository.syncProgress,
-        repository.settings,
+        combine(repository.settings, repository.todayDataBytes) { s, bytes -> s to bytes },
         _filter,
         combine(_lastError, _lastRefreshEpochMs, _isSpotPollingActive, _isSniperActive) { err, ts, polling, sniper ->
             StatusFlags(err, ts, polling, sniper)
         }
-    ) { base, progress, settings, filter, flags ->
+    ) { base, progress, (settings, dataBytes), filter, flags ->
         val filtered = base.articles.filter { article ->
             val matchesBias = filter.selectedBias == null || article.bias == filter.selectedBias
             val matchesFactor = filter.selectedFactor == null || filter.selectedFactor in article.macroFactors
@@ -136,6 +141,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             isSpotPollingActive = flags.polling && !weekendClosed,
             isEcoWeekendPaused = weekendClosed,
             isSniperActive = flags.sniper,
+            todayDataBytes = dataBytes,
             settings = settings,
             filter = filter,
             lastErrorMessage = flags.error,
@@ -322,6 +328,22 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                 briefingEnabled = enabled
             )
         }
+    }
+
+    fun setLevelBreakAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setLevelBreakAlertsEnabled(enabled) }
+    }
+
+    fun setCustomPriceAlert(price: Double?, above: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setCustomPriceAlert(price, above) }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setKeepScreenOn(enabled) }
+    }
+
+    fun resetDataUsage() {
+        repository.resetDataUsage()
     }
 
     fun toggleSourceEnabled(sourceId: String, enabled: Boolean) {

@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,18 +58,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.DataUsageTracker
 import com.example.model.NewsSourceCatalog
 import com.example.model.SourceAvailability
 import com.example.notifications.XauNotificationHelper
 import com.example.ui.AurumUiState
 import com.example.ui.components.TimeFormatters
 import com.example.ui.theme.LocalMarketColors
+import com.example.ui.theme.MonoFontFamily
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -75,11 +81,15 @@ fun SourcesConfigScreen(
     uiState: AurumUiState,
     onSaveGeminiApiKey: (String) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
     onSelectAutoRefreshMinutes: (Int) -> Unit,
     onSelectSpotPollingSeconds: (Int) -> Unit,
     onToggleMacroAlerts: (Boolean) -> Unit,
     onToggleHighImpactNewsAlerts: (Boolean) -> Unit,
     onToggleSessionBriefingAlerts: (Boolean) -> Unit,
+    onToggleLevelBreakAlerts: (Boolean) -> Unit,
+    onSaveCustomPriceAlert: (Double?, Boolean) -> Unit,
+    onResetDataUsage: () -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
     onClearCacheAndRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -92,6 +102,13 @@ fun SourcesConfigScreen(
     var draftApiKey by rememberSaveable { mutableStateOf(uiState.settings.geminiApiKey) }
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var savedFeedback by remember { mutableStateOf(false) }
+    var draftAlertPrice by rememberSaveable {
+        mutableStateOf(
+            uiState.settings.customAlertPrice?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+        )
+    }
+    var draftAlertAbove by rememberSaveable { mutableStateOf(uiState.settings.customAlertAbove) }
+    var alertFeedback by remember { mutableStateOf<String?>(null) }
     var hasNotifPermission by remember {
         mutableStateOf(XauNotificationHelper.hasNotificationPermission(context))
     }
@@ -122,6 +139,13 @@ fun SourcesConfigScreen(
     LaunchedEffect(uiState.settings.geminiApiKey) {
         if (uiState.settings.geminiApiKey != draftApiKey && draftApiKey.isEmpty()) {
             draftApiKey = uiState.settings.geminiApiKey
+        }
+    }
+    LaunchedEffect(uiState.settings.customAlertPrice, uiState.settings.customAlertAbove) {
+        val currentTarget = uiState.settings.customAlertPrice
+        if (currentTarget != null && draftAlertPrice.isEmpty()) {
+            draftAlertPrice = String.format(Locale.US, "%.2f", currentTarget)
+            draftAlertAbove = uiState.settings.customAlertAbove
         }
     }
 
@@ -366,6 +390,29 @@ fun SourcesConfigScreen(
                         )
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Garder l'écran allumé",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Empêche la mise en veille pendant vos sessions de scalping actives.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.keepScreenOn,
+                            onCheckedChange = onToggleKeepScreenOn,
+                            modifier = Modifier.testTag("keep_screen_on_switch")
+                        )
+                    }
+
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Actualisation complète (news + IA)",
@@ -423,6 +470,74 @@ fun SourcesConfigScreen(
                             text = "  Purger le cache local et réanalyser",
                             style = MaterialTheme.typography.labelMedium
                         )
+                    }
+                }
+            }
+        }
+
+        // Mobile data consumption meter + ETag/304 status
+        item {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DataUsage,
+                                contentDescription = null,
+                                tint = marketColors.goldAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "DATA & CONSOMMATION (AUJOURD'HUI EAT)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = marketColors.goldAccent
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = DataUsageTracker.formatBytesFr(uiState.todayDataBytes),
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "HTTP ETag / 304, cache local hors-ligne & anti-doublon news actifs.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onResetDataUsage,
+                            modifier = Modifier.testTag("reset_data_usage_button")
+                        ) {
+                            Text("Réinitialiser", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }
@@ -542,6 +657,144 @@ fun SourcesConfigScreen(
                             },
                             modifier = Modifier.testTag("briefing_alerts_switch")
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cassure PDH / PDL / Range Asie",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Alerte locale lorsqu'XAUUSD casse un niveau clé du jour (1 fois / jour).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.levelBreakAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled) requestThenRun { onToggleLevelBreakAlerts(true) }
+                                else onToggleLevelBreakAlerts(false)
+                            },
+                            modifier = Modifier.testTag("level_break_alerts_switch")
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Alerte prix cible XAUUSD",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        val activeTarget = uiState.settings.customAlertPrice
+                        if (activeTarget != null) {
+                            val dir = if (uiState.settings.customAlertAbove) "≥" else "≤"
+                            Text(
+                                text = "Cible active : $dir ${String.format(Locale.US, "%.2f", activeTarget)} $",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = marketColors.bullish
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = draftAlertPrice,
+                                onValueChange = {
+                                    draftAlertPrice = it
+                                    alertFeedback = null
+                                },
+                                label = { Text("Prix ($)") },
+                                placeholder = {
+                                    Text(
+                                        uiState.goldQuote?.price?.let {
+                                            String.format(Locale.US, "%.2f", it)
+                                        } ?: "2950.00"
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = ImeAction.Done
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("custom_alert_price_input")
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = draftAlertAbove,
+                                onClick = { draftAlertAbove = true },
+                                label = { Text("Au-dessus (≥)") },
+                                modifier = Modifier.testTag("custom_alert_above_chip")
+                            )
+                            FilterChip(
+                                selected = !draftAlertAbove,
+                                onClick = { draftAlertAbove = false },
+                                label = { Text("En-dessous (≤)") },
+                                modifier = Modifier.testTag("custom_alert_below_chip")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    val parsed = draftAlertPrice.replace(",", ".").trim().toDoubleOrNull()
+                                    if (parsed != null && parsed > 0.0) {
+                                        requestThenRun {
+                                            onSaveCustomPriceAlert(parsed, draftAlertAbove)
+                                            alertFeedback = "Alerte armée à ${String.format(Locale.US, "%.2f", parsed)} $"
+                                        }
+                                    } else {
+                                        alertFeedback = "Saisissez un prix numérique valide."
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_custom_alert_button"),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = marketColors.goldAccent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            ) {
+                                Text("Activer", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (activeTarget != null || draftAlertPrice.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        draftAlertPrice = ""
+                                        alertFeedback = "Alerte cible supprimée."
+                                        onSaveCustomPriceAlert(null, draftAlertAbove)
+                                    },
+                                    modifier = Modifier.testTag("clear_custom_alert_button")
+                                ) {
+                                    Text("Effacer", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        alertFeedback?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.goldAccent
+                            )
+                        }
                     }
                 }
             }

@@ -11,10 +11,13 @@ import com.example.ai.XauFundamentalAnalyzer
 import com.example.data.local.ArticleEntity
 import com.example.data.local.AurumDatabase
 import com.example.data.local.CalendarEventEntity
+import com.example.data.local.DataUsageTracker
+import com.example.data.local.LocalSnapshotCache
 import com.example.data.local.SessionSynthesisEntity
 import com.example.data.local.SettingsStore
 import com.example.data.local.SourceHealthEntity
 import com.example.data.local.UserSettings
+import com.example.data.local.WidgetSnapshot
 import com.example.data.remote.MacroConfluenceClient
 import com.example.data.remote.MarketFeedClient
 import com.example.data.remote.RssFeedParser
@@ -23,6 +26,7 @@ import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
+import com.example.model.KeyMarketLevels
 import com.example.model.MacroConfluenceSnapshot
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
@@ -32,6 +36,9 @@ import com.example.model.SessionSynthesis
 import com.example.model.SourceAvailability
 import com.example.model.SourceHealth
 import com.example.notifications.XauNotificationHelper
+import com.example.ui.components.TimeFormatters
+import com.example.widget.XauCoreWidgetProvider
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -79,7 +86,8 @@ class XauRepository(
     private val feedClient: MarketFeedClient,
     private val confluenceClient: MacroConfluenceClient = MacroConfluenceClient(),
     private val analyzer: XauFundamentalAnalyzer,
-    val settingsStore: SettingsStore
+    val settingsStore: SettingsStore,
+    private val snapshotCache: LocalSnapshotCache = LocalSnapshotCache(context)
 ) {
     private val dao = database.aurumDao()
 
@@ -100,6 +108,8 @@ class XauRepository(
 
     val settings: Flow<UserSettings> = settingsStore.settings
 
+    val todayDataBytes: StateFlow<Long> = DataUsageTracker.todayBytes
+
     private val _goldQuote = MutableStateFlow<GoldSpotQuote?>(null)
     val goldQuote: StateFlow<GoldSpotQuote?> = _goldQuote.asStateFlow()
 
@@ -110,6 +120,19 @@ class XauRepository(
     val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
 
     private val notifiedArticleIds = mutableSetOf<String>()
+    private val triggeredLevelAlerts = mutableSetOf<String>()
+    private var previousSpotPrice: Double? = null
+
+    init {
+        DataUsageTracker.init(context)
+        _goldQuote.value = snapshotCache.loadGoldQuote()
+        _macroConfluence.value = snapshotCache.loadConfluence()
+        previousSpotPrice = _goldQuote.value?.price
+    }
+
+    fun resetDataUsage() {
+        DataUsageTracker.resetToday()
+    }
 
     fun observeArticle(id: String): Flow<NewsArticle?> =
         dao.observeArticleById(id).map { it?.toDomain() }
@@ -144,12 +167,19 @@ class XauRepository(
                 }
             }
             val quoteResult = quoteDeferred.await()
-            if (quoteResult?.quote != null) {
-                _goldQuote.value = quoteResult.quote
-            }
             val confluence = confluenceDeferred.await()
             if (confluence != null) {
                 _macroConfluence.value = confluence
+                snapshotCache.saveConfluence(confluence)
+            }
+            if (quoteResult?.quote != null) {
+                val freshQuote = quoteResult.quote
+                _goldQuote.value = freshQuote
+                snapshotCache.saveGoldQuote(freshQuote)
+                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+            }
+            if (quoteResult?.quote != null || confluence != null) {
+                syncHomeWidget()
             }
         }
     }
@@ -170,9 +200,13 @@ class XauRepository(
             val calDeferred = async {
                 runCatching { feedClient.fetchEconomicCalendar() }.getOrNull()
             }
-            quoteDeferred.await()?.quote?.let { _goldQuote.value = it }
+            quoteDeferred.await()?.quote?.let { freshQuote ->
+                _goldQuote.value = freshQuote
+                snapshotCache.saveGoldQuote(freshQuote)
+                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+            }
             val calRes = calDeferred.await()
-            if (calRes != null && calRes.health.availability == SourceAvailability.ONLINE) {
+            if (calRes != null && calRes.health.availability == SourceAvailability.ONLINE && !calRes.notModified) {
                 val existingById = dao.getCalendarEventsSnapshot().associateBy { it.id }
                 val merged = calRes.events.map { ev ->
                     val hash = calendarContextHash(ev)
@@ -194,6 +228,7 @@ class XauRepository(
                 dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
                 dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health)))
             }
+            syncHomeWidget()
         }
     }
 
@@ -293,17 +328,39 @@ class XauRepository(
             val typedConfluence = bundle.confluence
 
             // Update live gold quote & macro confluence (never invented if null)
-            _goldQuote.value = typedQuoteResult?.quote ?: _goldQuote.value
             if (typedConfluence != null) {
                 _macroConfluence.value = typedConfluence
+                snapshotCache.saveConfluence(typedConfluence)
             }
+            typedQuoteResult?.quote?.let { freshQuote ->
+                _goldQuote.value = freshQuote
+                snapshotCache.saveGoldQuote(freshQuote)
+                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+            }
+
+            // Preserve item count display on HTTP 304 Not Modified responses
+            val existingHealthById = dao.getSourceHealthSnapshot().associateBy { it.sourceId }
 
             // Persist transparent source health
             val allHealth = buildList {
-                addAll(typedNewsResults.map { it.health })
+                addAll(
+                    typedNewsResults.map { res ->
+                        if (res.notModified) {
+                            val prevCount = existingHealthById[res.health.sourceId]?.itemCount ?: 0
+                            res.health.copy(itemCount = prevCount)
+                        } else {
+                            res.health
+                        }
+                    }
+                )
                 addAll(disabledHealth)
                 if (typedCalendarResult != null) {
-                    add(typedCalendarResult.health)
+                    val calHealth = if (typedCalendarResult.notModified) {
+                        typedCalendarResult.health.copy(itemCount = cachedCalendarSnapshot.size)
+                    } else {
+                        typedCalendarResult.health
+                    }
+                    add(calHealth)
                 } else {
                     val calSrc = NewsSourceCatalog.calendarSource
                     add(
@@ -337,7 +394,10 @@ class XauRepository(
             }
             dao.upsertSourceHealth(allHealth.map { SourceHealthEntity.fromDomain(it) })
 
-            if (typedCalendarResult != null && typedCalendarResult.health.availability == SourceAvailability.ONLINE) {
+            if (typedCalendarResult != null &&
+                typedCalendarResult.health.availability == SourceAvailability.ONLINE &&
+                !typedCalendarResult.notModified
+            ) {
                 val existingCalById = cachedCalendarSnapshot.associateBy { it.id }
                 val mergedEvents = typedCalendarResult.events.map { ev ->
                     val hash = calendarContextHash(ev)
@@ -361,10 +421,11 @@ class XauRepository(
                 }
             }
 
-            // Deduplicate and merge raw articles against Room cache
-            val rawItems = typedNewsResults
+            // Deduplicate exact IDs AND cluster near-identical headlines across feeds to save quota & data
+            val rawDistinct = typedNewsResults
                 .flatMap { it.items }
                 .distinctBy { it.id }
+            val rawItems = NewsDeduplicator.deduplicate(rawDistinct)
                 .sortedByDescending { it.publishedAtEpochMs }
                 .take(40)
 
@@ -588,6 +649,7 @@ class XauRepository(
                 enabled = currentSettings.sessionBriefingAlertsEnabled
             )
 
+            syncHomeWidget()
             dao.pruneOldArticles(now - ARTICLE_RETENTION_MS)
             val combinedAiError = batchError ?: synthesisError ?: calendarError
             RefreshOutcome(newArticlesAnalyzed = analyzedCount, aiErrorMessage = combinedAiError)
@@ -629,6 +691,124 @@ class XauRepository(
         dao.clearArticles()
         dao.clearCalendarEvents()
         dao.clearSynthesis()
+        snapshotCache.clearSnapshots()
+        triggeredLevelAlerts.clear()
+        previousSpotPrice = null
+        syncHomeWidget()
+    }
+
+    private fun evaluatePriceAlerts(
+        quote: GoldSpotQuote,
+        levels: KeyMarketLevels?,
+        settings: UserSettings
+    ) {
+        val prev = previousSpotPrice
+        val curr = quote.price
+        previousSpotPrice = curr
+
+        val dayKey = TimeFormatters.madagascarDayKey(quote.updatedAtEpochMs)
+
+        if (settings.levelBreakAlertsEnabled && levels != null && prev != null) {
+            levels.previousDayHigh?.let { pdh ->
+                val id = "${dayKey}_PDH"
+                if (prev <= pdh && curr > pdh && triggeredLevelAlerts.add(id)) {
+                    XauNotificationHelper.notifyPriceLevelAlert(
+                        context = context,
+                        alertId = id,
+                        title = "Cassure PDH XAUUSD (${String.format(Locale.US, "%.2f", pdh)} $)",
+                        body = "Le Spot est passé au-dessus du plus haut veille à ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                    )
+                }
+            }
+            levels.previousDayLow?.let { pdl ->
+                val id = "${dayKey}_PDL"
+                if (prev >= pdl && curr < pdl && triggeredLevelAlerts.add(id)) {
+                    XauNotificationHelper.notifyPriceLevelAlert(
+                        context = context,
+                        alertId = id,
+                        title = "Cassure PDL XAUUSD (${String.format(Locale.US, "%.2f", pdl)} $)",
+                        body = "Le Spot est passé sous le plus bas veille à ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                    )
+                }
+            }
+            if (levels.asianSessionComplete) {
+                levels.asianRangeHigh?.let { ah ->
+                    val id = "${dayKey}_ASIA_HIGH"
+                    if (prev <= ah && curr > ah && triggeredLevelAlerts.add(id)) {
+                        XauNotificationHelper.notifyPriceLevelAlert(
+                            context = context,
+                            alertId = id,
+                            title = "Cassure High Asie (${String.format(Locale.US, "%.2f", ah)} $)",
+                            body = "Breakout haussier du range asiatique à ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                        )
+                    }
+                }
+                levels.asianRangeLow?.let { al ->
+                    val id = "${dayKey}_ASIA_LOW"
+                    if (prev >= al && curr < al && triggeredLevelAlerts.add(id)) {
+                        XauNotificationHelper.notifyPriceLevelAlert(
+                            context = context,
+                            alertId = id,
+                            title = "Cassure Low Asie (${String.format(Locale.US, "%.2f", al)} $)",
+                            body = "Breakout baissier du range asiatique à ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                        )
+                    }
+                }
+            }
+        }
+
+        val target = settings.customAlertPrice
+        if (target != null && target > 0.0) {
+            val isAbove = settings.customAlertAbove
+            val hit = if (isAbove) curr >= target else curr <= target
+            val key = "CUSTOM_${String.format(Locale.US, "%.2f", target)}_$isAbove"
+            if (hit && triggeredLevelAlerts.add(key)) {
+                val dirLabel = if (isAbove) "≥" else "≤"
+                XauNotificationHelper.notifyPriceLevelAlert(
+                    context = context,
+                    alertId = key,
+                    title = "Cible XAUUSD atteinte ($dirLabel ${String.format(Locale.US, "%.2f", target)} $)",
+                    body = "Prix actuel : ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                )
+            }
+        }
+    }
+
+    private suspend fun syncHomeWidget() {
+        runCatching {
+            val quote = _goldQuote.value
+            val synthesis = dao.getSessionSynthesisSnapshot()?.toDomain()
+            val now = System.currentTimeMillis()
+            val events = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+                .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
+                .sortedBy { it.scheduledAtEpochMs }
+
+            val nextHigh = events.firstOrNull {
+                it.impact == EventImpact.HIGH && it.actual.isBlank() && it.scheduledAtEpochMs >= now - 5 * 60_000L
+            } ?: events.firstOrNull {
+                it.actual.isBlank() && it.scheduledAtEpochMs >= now - 5 * 60_000L
+            }
+
+            val nextLabel = nextHigh?.let { ev ->
+                "${TimeFormatters.formatClockTime(ev.scheduledAtEpochMs)} EAT • ${ev.country} ${ev.title}"
+            } ?: "Aucune annonce majeure proche"
+
+            val updatedLabel = quote?.updatedAtEpochMs?.takeIf { it > 0L }?.let {
+                "${TimeFormatters.formatClockTime(it)} EAT"
+            } ?: "—"
+
+            snapshotCache.saveWidgetSnapshot(
+                WidgetSnapshot(
+                    spotPrice = quote?.price,
+                    changePercent = quote?.changePercent,
+                    globalBiasShort = synthesis?.globalBias?.shortFr ?: "—",
+                    scalpBiasShort = synthesis?.scalpingBias?.shortFr ?: "—",
+                    nextEventLabel = nextLabel,
+                    updatedTimeEat = updatedLabel
+                )
+            )
+            XauCoreWidgetProvider.updateAllWidgets(context)
+        }
     }
 
     private fun toAnalyzedEntity(

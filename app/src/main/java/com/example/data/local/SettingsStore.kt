@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,7 +22,11 @@ data class UserSettings(
     val spotPollingSeconds: Int = 20,
     val macroAlertsEnabled: Boolean = false,
     val highImpactNewsAlertsEnabled: Boolean = false,
-    val sessionBriefingAlertsEnabled: Boolean = false
+    val sessionBriefingAlertsEnabled: Boolean = false,
+    val levelBreakAlertsEnabled: Boolean = false,
+    val customAlertPrice: Double? = null,
+    val customAlertAbove: Boolean = true,
+    val keepScreenOn: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -35,6 +40,10 @@ class SettingsStore(private val context: Context) {
         val MACRO_ALERTS_ENABLED = booleanPreferencesKey("macro_alerts_enabled")
         val HIGH_IMPACT_NEWS_ALERTS = booleanPreferencesKey("high_impact_news_alerts")
         val SESSION_BRIEFING_ALERTS = booleanPreferencesKey("session_briefing_alerts")
+        val LEVEL_BREAK_ALERTS = booleanPreferencesKey("level_break_alerts")
+        val CUSTOM_ALERT_PRICE = doublePreferencesKey("custom_alert_price")
+        val CUSTOM_ALERT_ABOVE = booleanPreferencesKey("custom_alert_above")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -47,7 +56,11 @@ class SettingsStore(private val context: Context) {
             spotPollingSeconds = prefs[Keys.SPOT_POLLING_SECONDS] ?: 20,
             macroAlertsEnabled = prefs[Keys.MACRO_ALERTS_ENABLED] ?: false,
             highImpactNewsAlertsEnabled = prefs[Keys.HIGH_IMPACT_NEWS_ALERTS] ?: false,
-            sessionBriefingAlertsEnabled = prefs[Keys.SESSION_BRIEFING_ALERTS] ?: false
+            sessionBriefingAlertsEnabled = prefs[Keys.SESSION_BRIEFING_ALERTS] ?: false,
+            levelBreakAlertsEnabled = prefs[Keys.LEVEL_BREAK_ALERTS] ?: false,
+            customAlertPrice = prefs[Keys.CUSTOM_ALERT_PRICE]?.takeIf { it > 0.0 },
+            customAlertAbove = prefs[Keys.CUSTOM_ALERT_ABOVE] ?: true,
+            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false
         )
     }
 
@@ -89,5 +102,24 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setSessionBriefingAlertsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.SESSION_BRIEFING_ALERTS] = enabled }
+    }
+
+    suspend fun setLevelBreakAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LEVEL_BREAK_ALERTS] = enabled }
+    }
+
+    suspend fun setCustomPriceAlert(price: Double?, above: Boolean) {
+        context.dataStore.edit { prefs ->
+            if (price == null || price <= 0.0) {
+                prefs.remove(Keys.CUSTOM_ALERT_PRICE)
+            } else {
+                prefs[Keys.CUSTOM_ALERT_PRICE] = price
+                prefs[Keys.CUSTOM_ALERT_ABOVE] = above
+            }
+        }
+    }
+
+    suspend fun setKeepScreenOn(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
     }
 }

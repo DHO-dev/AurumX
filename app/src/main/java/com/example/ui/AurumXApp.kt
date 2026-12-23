@@ -317,11 +317,15 @@ fun AurumXApp(
                             uiState = uiState,
                             onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
                             onToggleDarkTheme = viewModel::setDarkTheme,
+                            onToggleKeepScreenOn = viewModel::setKeepScreenOn,
                             onSelectAutoRefreshMinutes = viewModel::setAutoRefreshMinutes,
                             onSelectSpotPollingSeconds = viewModel::setSpotPollingSeconds,
                             onToggleMacroAlerts = viewModel::setMacroAlertsEnabled,
                             onToggleHighImpactNewsAlerts = viewModel::setHighImpactNewsAlertsEnabled,
                             onToggleSessionBriefingAlerts = viewModel::setSessionBriefingAlertsEnabled,
+                            onToggleLevelBreakAlerts = viewModel::setLevelBreakAlertsEnabled,
+                            onSaveCustomPriceAlert = viewModel::setCustomPriceAlert,
+                            onResetDataUsage = viewModel::resetDataUsage,
                             onToggleSource = viewModel::toggleSourceEnabled,
                             onClearCacheAndRefresh = viewModel::clearCache
                         )

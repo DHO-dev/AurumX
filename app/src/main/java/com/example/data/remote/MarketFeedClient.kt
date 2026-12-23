@@ -1,6 +1,8 @@
 package com.example.data.remote
 
 import android.util.Log
+import com.example.data.local.DataUsageTracker
+import com.example.data.local.LocalSnapshotCache
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
@@ -28,12 +30,14 @@ private const val TAG = "MarketFeedClient"
 
 data class FeedFetchResult(
     val items: List<RawNewsItem>,
-    val health: SourceHealth
+    val health: SourceHealth,
+    val notModified: Boolean = false
 )
 
 data class CalendarFetchResult(
     val events: List<EconomicEvent>,
-    val health: SourceHealth
+    val health: SourceHealth,
+    val notModified: Boolean = false
 )
 
 data class QuoteFetchResult(
@@ -112,25 +116,46 @@ object XauCalendarFilter {
     }
 }
 
-class MarketFeedClient {
+class MarketFeedClient(
+    private val snapshotCache: LocalSnapshotCache? = null
+) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
+        .addNetworkInterceptor(DataUsageTracker.networkInterceptor())
         .build()
 
     suspend fun fetchNewsSource(source: NewsSourceDefinition): FeedFetchResult =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             try {
-                val request = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(source.feedUrl)
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
                     .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
-                    .build()
+                snapshotCache?.getEtag(source.id)?.let { reqBuilder.header("If-None-Match", it) }
+                snapshotCache?.getLastModified(source.id)?.let { reqBuilder.header("If-Modified-Since", it) }
+                val request = reqBuilder.build()
 
                 client.newCall(request).execute().use { response ->
+                    if (response.code == 304) {
+                        return@withContext FeedFetchResult(
+                            items = emptyList(),
+                            health = SourceHealth(
+                                sourceId = source.id,
+                                sourceName = source.name,
+                                domain = source.domain,
+                                category = source.category,
+                                availability = SourceAvailability.ONLINE,
+                                itemCount = 0,
+                                lastCheckedEpochMs = now,
+                                errorMessage = "Cache HTTP 304 (aucun octet retéléchargé)"
+                            ),
+                            notModified = true
+                        )
+                    }
                     if (!response.isSuccessful) {
                         val err = "HTTP ${response.code} (${response.message.ifBlank { "Erreur serveur" }})"
                         return@withContext FeedFetchResult(
@@ -164,6 +189,12 @@ class MarketFeedClient {
                             )
                         )
                     }
+
+                    snapshotCache?.saveHttpValidators(
+                        sourceId = source.id,
+                        etag = response.header("ETag"),
+                        lastModified = response.header("Last-Modified")
+                    )
 
                     val parsed = RssFeedParser.parse(
                         xmlContent = body,
@@ -210,13 +241,31 @@ class MarketFeedClient {
         val source = NewsSourceCatalog.calendarSource
         val now = System.currentTimeMillis()
         try {
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(source.feedUrl)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
                 .header("Accept", "application/json")
-                .build()
+            snapshotCache?.getEtag(source.id)?.let { reqBuilder.header("If-None-Match", it) }
+            snapshotCache?.getLastModified(source.id)?.let { reqBuilder.header("If-Modified-Since", it) }
+            val request = reqBuilder.build()
 
             client.newCall(request).execute().use { response ->
+                if (response.code == 304) {
+                    return@withContext CalendarFetchResult(
+                        events = emptyList(),
+                        health = SourceHealth(
+                            sourceId = source.id,
+                            sourceName = source.name,
+                            domain = source.domain,
+                            category = source.category,
+                            availability = SourceAvailability.ONLINE,
+                            itemCount = 0,
+                            lastCheckedEpochMs = now,
+                            errorMessage = "Cache HTTP 304"
+                        ),
+                        notModified = true
+                    )
+                }
                 if (!response.isSuccessful) {
                     val errMsg = if (response.code == 429) {
                         "HTTP 429 (limite de requêtes atteinte — réessayez dans quelques minutes)"
@@ -254,6 +303,12 @@ class MarketFeedClient {
                         )
                     )
                 }
+
+                snapshotCache?.saveHttpValidators(
+                    sourceId = source.id,
+                    etag = response.header("ETag"),
+                    lastModified = response.header("Last-Modified")
+                )
 
                 val arr = JSONArray(body)
                 val relevantEvents = mutableListOf<EconomicEvent>()

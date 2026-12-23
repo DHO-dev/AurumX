@@ -755,6 +755,26 @@ private fun parseNumericMacro(raw: String): Double? {
  * - Dovish / weaker USD data => Green (bullish XAUUSD)
  * - Inverse for unemployment / jobless claims (higher = weaker economy = bullish XAUUSD)
  */
+private fun evaluateActualBiasForXau(
+    actual: String,
+    forecast: String,
+    title: String
+): com.example.model.DirectionalBias? {
+    val a = parseNumericMacro(actual) ?: return null
+    val f = parseNumericMacro(forecast) ?: return null
+    if (a == f) return com.example.model.DirectionalBias.NEUTRE
+    val isInverseMetric = title.contains("unemployment", ignoreCase = true) ||
+        title.contains("jobless", ignoreCase = true) ||
+        title.contains("claims", ignoreCase = true)
+    return if (a > f) {
+        if (isInverseMetric) com.example.model.DirectionalBias.HAUSSIER
+        else com.example.model.DirectionalBias.BAISSIER
+    } else {
+        if (isInverseMetric) com.example.model.DirectionalBias.BAISSIER
+        else com.example.model.DirectionalBias.HAUSSIER
+    }
+}
+
 private fun evaluateActualColorForXau(
     actual: String,
     forecast: String,
@@ -763,16 +783,154 @@ private fun evaluateActualColorForXau(
     bearish: Color,
     neutral: Color
 ): Color {
-    val a = parseNumericMacro(actual) ?: return neutral
-    val f = parseNumericMacro(forecast) ?: return neutral
-    if (a == f) return neutral
-    val isInverseMetric = title.contains("unemployment", ignoreCase = true) ||
-        title.contains("jobless", ignoreCase = true) ||
-        title.contains("claims", ignoreCase = true)
-    val higherIsBullishGold = isInverseMetric
-    return if (a > f) {
-        if (higherIsBullishGold) bullish else bearish
-    } else {
-        if (higherIsBullishGold) bearish else bullish
+    return when (evaluateActualBiasForXau(actual, forecast, title)) {
+        com.example.model.DirectionalBias.HAUSSIER -> bullish
+        com.example.model.DirectionalBias.BAISSIER -> bearish
+        com.example.model.DirectionalBias.NEUTRE, null -> neutral
     }
 }
+
+@Composable
+fun MacroSurpriseHistoryCard(
+    events: List<EconomicEvent>,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val surprises = events
+        .filter { it.actual.isNotBlank() && it.forecast.isNotBlank() }
+        .sortedByDescending { it.scheduledAtEpochMs }
+        .take(6)
+
+    if (surprises.isEmpty()) return
+
+    var bullCount = 0
+    var bearCount = 0
+    var inlineCount = 0
+    surprises.forEach { ev ->
+        when (evaluateActualBiasForXau(ev.actual, ev.forecast, ev.title)) {
+            com.example.model.DirectionalBias.HAUSSIER -> bullCount++
+            com.example.model.DirectionalBias.BAISSIER -> bearCount++
+            else -> inlineCount++
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("macro_surprise_history_card"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "HISTORIQUE DES SURPRISES (ACTUEL VS PRÉVISION)",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp
+                    ),
+                    color = marketColors.goldAccent
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HeroMetricCell(
+                    label = "HAUSSIER OR",
+                    value = bullCount.toString(),
+                    valueColor = marketColors.bullish,
+                    modifier = Modifier.weight(1f)
+                )
+                HeroMetricCell(
+                    label = "BAISSIER OR",
+                    value = bearCount.toString(),
+                    valueColor = marketColors.bearish,
+                    modifier = Modifier.weight(1f)
+                )
+                HeroMetricCell(
+                    label = "EN LIGNE",
+                    value = inlineCount.toString(),
+                    valueColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            surprises.forEachIndexed { index, ev ->
+                val bias = evaluateActualBiasForXau(ev.actual, ev.forecast, ev.title)
+                val verdictColor = when (bias) {
+                    com.example.model.DirectionalBias.HAUSSIER -> marketColors.bullish
+                    com.example.model.DirectionalBias.BAISSIER -> marketColors.bearish
+                    else -> marketColors.neutral
+                }
+                val verdictText = when (bias) {
+                    com.example.model.DirectionalBias.HAUSSIER -> "HAUSSIER OR"
+                    com.example.model.DirectionalBias.BAISSIER -> "BAISSIER OR"
+                    else -> "NEUTRE"
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${ev.country} • ${ev.title}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = TimeFormatters.formatFullDateTime(ev.scheduledAtEpochMs),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "${ev.actual} vs ${ev.forecast}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = verdictColor
+                        )
+                        Text(
+                            text = verdictText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = verdictColor
+                        )
+                    }
+                }
+                if (index < surprises.lastIndex) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                }
+            }
+        }
+    }
+}
+
