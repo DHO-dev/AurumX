@@ -185,7 +185,13 @@ data class SessionSynthesisEntity(
     val scalpingRiskAlertFr: String,
     val generatedAtEpochMs: Long,
     val analyzedArticleCount: Int,
-    val sourceHash: String
+    val sourceHash: String,
+    val scalpingBias: String = globalBias,
+    val scalpingConviction: Int = globalConviction,
+    val scalpingBriefFr: String = "",
+    val intradayBias: String = globalBias,
+    val intradayConviction: Int = globalConviction,
+    val intradayBriefFr: String = ""
 ) {
     fun toDomain(): SessionSynthesis {
         val drivers = mutableListOf<MacroDriverStatus>()
@@ -208,7 +214,13 @@ data class SessionSynthesisEntity(
             scalpingRiskAlertFr = scalpingRiskAlertFr,
             generatedAtEpochMs = generatedAtEpochMs,
             analyzedArticleCount = analyzedArticleCount,
-            sourceHash = sourceHash
+            sourceHash = sourceHash,
+            scalpingBias = DirectionalBias.fromRaw(scalpingBias),
+            scalpingConviction = scalpingConviction,
+            scalpingBriefFr = scalpingBriefFr,
+            intradayBias = DirectionalBias.fromRaw(intradayBias),
+            intradayConviction = intradayConviction,
+            intradayBriefFr = intradayBriefFr
         )
     }
 
@@ -234,7 +246,13 @@ data class SessionSynthesisEntity(
                 scalpingRiskAlertFr = synthesis.scalpingRiskAlertFr,
                 generatedAtEpochMs = synthesis.generatedAtEpochMs,
                 analyzedArticleCount = synthesis.analyzedArticleCount,
-                sourceHash = synthesis.sourceHash
+                sourceHash = synthesis.sourceHash,
+                scalpingBias = synthesis.scalpingBias.name,
+                scalpingConviction = synthesis.scalpingConviction,
+                scalpingBriefFr = synthesis.scalpingBriefFr,
+                intradayBias = synthesis.intradayBias.name,
+                intradayConviction = synthesis.intradayConviction,
+                intradayBriefFr = synthesis.intradayBriefFr
             )
         }
     }

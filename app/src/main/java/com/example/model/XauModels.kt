@@ -245,7 +245,13 @@ data class SessionSynthesis(
     val scalpingRiskAlertFr: String,
     val generatedAtEpochMs: Long,
     val analyzedArticleCount: Int,
-    val sourceHash: String
+    val sourceHash: String,
+    val scalpingBias: DirectionalBias = globalBias,
+    val scalpingConviction: Int = globalConviction,
+    val scalpingBriefFr: String = "",
+    val intradayBias: DirectionalBias = globalBias,
+    val intradayConviction: Int = globalConviction,
+    val intradayBriefFr: String = ""
 )
 
 data class GoldSpotQuote(
@@ -253,5 +259,311 @@ data class GoldSpotQuote(
     val price: Double,
     val changePercent: Double,
     val updatedAtEpochMs: Long,
+    val sourceName: String,
+    val bid: Double? = null,
+    val ask: Double? = null
+) {
+    val spreadUsd: Double?
+        get() = if (bid != null && ask != null && ask >= bid) ask - bid else null
+
+    /** Points for XAUUSD 2-decimal quotation (0.10 USD = 10 points). */
+    val spreadPoints: Int?
+        get() = spreadUsd?.let { kotlin.math.round(it * 100.0).toInt() }
+}
+
+data class MacroQuote(
+    val symbol: String,
+    val labelFr: String,
+    val value: Double,
+    val changePercent: Double,
+    val unitSuffix: String = "",
+    val updatedAtEpochMs: Long,
     val sourceName: String
 )
+
+data class PriceBarPoint(
+    val timestampMs: Long,
+    val close: Double,
+    val high: Double,
+    val low: Double
+)
+
+data class KeyMarketLevels(
+    val todayOpen: Double? = null,
+    val previousDayHigh: Double? = null,
+    val previousDayLow: Double? = null,
+    val asianRangeHigh: Double? = null,
+    val asianRangeLow: Double? = null,
+    val asianSessionComplete: Boolean = false,
+    val updatedAtEpochMs: Long = 0L,
+    val sourceName: String = "",
+    val intradayBars: List<PriceBarPoint> = emptyList()
+) {
+    val hasAnyLevel: Boolean
+        get() = todayOpen != null || previousDayHigh != null || previousDayLow != null ||
+            asianRangeHigh != null || asianRangeLow != null
+}
+
+data class MacroConfluenceSnapshot(
+    val dxy: MacroQuote? = null,
+    val us10y: MacroQuote? = null,
+    val keyLevels: KeyMarketLevels? = null,
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
+
+data class ConfluenceSignal(
+    val label: String,
+    val valueLabel: String,
+    val bias: DirectionalBias
+)
+
+data class ConfluenceScore(
+    val dominantBias: DirectionalBias,
+    val scorePercent: Int,
+    val alignedCount: Int,
+    val totalCount: Int,
+    val verdictFr: String,
+    val signals: List<ConfluenceSignal>
+)
+
+object XauConfluenceCalculator {
+    fun evaluate(
+        synthesis: SessionSynthesis?,
+        goldQuote: GoldSpotQuote?,
+        confluence: MacroConfluenceSnapshot?
+    ): ConfluenceScore? {
+        val signals = mutableListOf<ConfluenceSignal>()
+
+        if (synthesis != null) {
+            signals.add(
+                ConfluenceSignal(
+                    label = "IA Global",
+                    valueLabel = synthesis.globalBias.shortFr,
+                    bias = synthesis.globalBias
+                )
+            )
+            signals.add(
+                ConfluenceSignal(
+                    label = "IA Scalp",
+                    valueLabel = synthesis.scalpingBias.shortFr,
+                    bias = synthesis.scalpingBias
+                )
+            )
+        }
+
+        confluence?.dxy?.let { dxy ->
+            val bias = when {
+                dxy.changePercent <= -0.05 -> DirectionalBias.HAUSSIER
+                dxy.changePercent >= 0.05 -> DirectionalBias.BAISSIER
+                else -> DirectionalBias.NEUTRE
+            }
+            val sign = if (dxy.changePercent >= 0) "+" else ""
+            signals.add(
+                ConfluenceSignal(
+                    label = "DXY",
+                    valueLabel = "$sign${String.format(java.util.Locale.US, "%.2f%%", dxy.changePercent)}",
+                    bias = bias
+                )
+            )
+        }
+
+        confluence?.us10y?.let { y ->
+            val bias = when {
+                y.changePercent <= -0.25 -> DirectionalBias.HAUSSIER
+                y.changePercent >= 0.25 -> DirectionalBias.BAISSIER
+                else -> DirectionalBias.NEUTRE
+            }
+            val sign = if (y.changePercent >= 0) "+" else ""
+            signals.add(
+                ConfluenceSignal(
+                    label = "US10Y",
+                    valueLabel = "$sign${String.format(java.util.Locale.US, "%.2f%%", y.changePercent)}",
+                    bias = bias
+                )
+            )
+        }
+
+        val spot = goldQuote?.price
+        val lvl = confluence?.keyLevels
+        if (spot != null && lvl != null) {
+            val (levelBias, levelLabel) = when {
+                lvl.previousDayHigh != null && spot > lvl.previousDayHigh ->
+                    DirectionalBias.HAUSSIER to "> PDH"
+                lvl.previousDayLow != null && spot < lvl.previousDayLow ->
+                    DirectionalBias.BAISSIER to "< PDL"
+                lvl.todayOpen != null && spot > lvl.todayOpen * 1.0005 ->
+                    DirectionalBias.HAUSSIER to "> Open"
+                lvl.todayOpen != null && spot < lvl.todayOpen * 0.9995 ->
+                    DirectionalBias.BAISSIER to "< Open"
+                else -> DirectionalBias.NEUTRE to "Range"
+            }
+            signals.add(
+                ConfluenceSignal(
+                    label = "Structure",
+                    valueLabel = levelLabel,
+                    bias = levelBias
+                )
+            )
+        }
+
+        if (signals.size < 2) return null
+
+        val bullCount = signals.count { it.bias == DirectionalBias.HAUSSIER }
+        val bearCount = signals.count { it.bias == DirectionalBias.BAISSIER }
+        val total = signals.size
+
+        val (dominant, aligned) = when {
+            bullCount > bearCount -> DirectionalBias.HAUSSIER to bullCount
+            bearCount > bullCount -> DirectionalBias.BAISSIER to bearCount
+            else -> DirectionalBias.NEUTRE to maxOf(bullCount, bearCount)
+        }
+
+        val pct = kotlin.math.round((aligned.toFloat() / total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        val verdict = when {
+            dominant == DirectionalBias.NEUTRE -> "Signaux partagés — attendre confirmation"
+            pct >= 80 -> "Confluence forte ${dominant.shortFr.lowercase()}"
+            pct >= 60 -> "Alignement modéré ${dominant.shortFr.lowercase()}"
+            else -> "Confluence faible — prudence scalping"
+        }
+
+        return ConfluenceScore(
+            dominantBias = dominant,
+            scorePercent = pct,
+            alignedCount = aligned,
+            totalCount = total,
+            verdictFr = verdict,
+            signals = signals
+        )
+    }
+}
+
+enum class ForexSessionType(
+    val labelFr: String,
+    val shortLabelFr: String,
+    val hoursLabelFr: String,
+    val volatilityLabelFr: String,
+    val isHighLiquidity: Boolean
+) {
+    ASIE("Session Asie", "Asie", "03h–10h EAT", "Liquidité modérée", false),
+    LONDRES("Session Londres", "Londres", "10h–16h EAT", "Volatilité élevée", true),
+    LONDRES_NY("Londres + New York", "Overlap", "16h–20h EAT", "Volatilité max", true),
+    NEW_YORK("Session New York", "New York", "20h–01h EAT", "Volatilité élevée", true),
+    ROLLOVER("Rollover", "Rollover", "01h–03h EAT", "Spread élargi", false),
+    FERME("Marché fermé", "Fermé", "Week-end", "Réouv. lun. 01h EAT", false)
+}
+
+data class MadagascarClock(
+    val hour: Int,
+    val minute: Int,
+    val second: Int,
+    val isWeekendClosed: Boolean
+) {
+    val fractionalHour: Float
+        get() = hour + minute / 60f + second / 3600f
+
+    val formattedHm: String
+        get() = String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+
+    val formattedSec: String
+        get() = String.format(java.util.Locale.US, "%02d", second)
+}
+
+data class ActiveSessionStatus(
+    val type: ForexSessionType,
+    val nextChangeInMs: Long,
+    val nextSessionLabelFr: String
+)
+
+object TradingSessionHelper {
+    val MADAGASCAR_TZ: java.util.TimeZone = java.util.TimeZone.getTimeZone("Indian/Antananarivo")
+
+    fun madagascarClock(nowMs: Long = System.currentTimeMillis()): MadagascarClock {
+        val mgaCal = java.util.Calendar.getInstance(MADAGASCAR_TZ).apply { timeInMillis = nowMs }
+        val utcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = nowMs }
+        val dowUtc = utcCal.get(java.util.Calendar.DAY_OF_WEEK)
+        val hourUtc = utcCal.get(java.util.Calendar.HOUR_OF_DAY)
+        val isWeekend = (dowUtc == java.util.Calendar.FRIDAY && hourUtc >= 22) ||
+            dowUtc == java.util.Calendar.SATURDAY ||
+            (dowUtc == java.util.Calendar.SUNDAY && hourUtc < 22)
+        return MadagascarClock(
+            hour = mgaCal.get(java.util.Calendar.HOUR_OF_DAY),
+            minute = mgaCal.get(java.util.Calendar.MINUTE),
+            second = mgaCal.get(java.util.Calendar.SECOND),
+            isWeekendClosed = isWeekend
+        )
+    }
+
+    fun currentStatus(nowMs: Long = System.currentTimeMillis()): ActiveSessionStatus {
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        val cal = java.util.Calendar.getInstance(utc).apply { timeInMillis = nowMs }
+        val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = cal.get(java.util.Calendar.MINUTE)
+        val second = cal.get(java.util.Calendar.SECOND)
+        val minutesOfDay = hour * 60 + minute
+
+        val isWeekend = (dow == java.util.Calendar.FRIDAY && hour >= 22) ||
+            dow == java.util.Calendar.SATURDAY ||
+            (dow == java.util.Calendar.SUNDAY && hour < 22)
+
+        if (isWeekend) {
+            val target = java.util.Calendar.getInstance(utc).apply {
+                timeInMillis = nowMs
+                while (get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.SUNDAY) {
+                    add(java.util.Calendar.DAY_OF_YEAR, 1)
+                }
+                set(java.util.Calendar.HOUR_OF_DAY, 22)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            return ActiveSessionStatus(
+                type = ForexSessionType.FERME,
+                nextChangeInMs = (target.timeInMillis - nowMs).coerceAtLeast(0L),
+                nextSessionLabelFr = "Asie"
+            )
+        }
+
+        val (type, endHour, nextLabel) = when {
+            hour in 0..6 -> Triple(ForexSessionType.ASIE, 7, "Londres")
+            hour in 7..12 -> Triple(ForexSessionType.LONDRES, 13, "Londres + NY")
+            hour in 13..16 -> Triple(ForexSessionType.LONDRES_NY, 17, "New York")
+            hour in 17..21 -> Triple(ForexSessionType.NEW_YORK, 22, "Rollover")
+            else -> Triple(ForexSessionType.ROLLOVER, 24, "Asie")
+        }
+
+        val remainingSec = ((endHour * 60) - minutesOfDay) * 60L - second
+        return ActiveSessionStatus(
+            type = type,
+            nextChangeInMs = (remainingSec * 1000L).coerceAtLeast(0L),
+            nextSessionLabelFr = nextLabel
+        )
+    }
+
+    fun formatCountdown(durationMs: Long): String {
+        val totalMinutes = (durationMs / 60_000L).coerceAtLeast(0L)
+        val days = totalMinutes / (60L * 24L)
+        val hours = (totalMinutes % (60L * 24L)) / 60L
+        val minutes = totalMinutes % 60L
+        return when {
+            days > 0 -> "${days}j ${hours}h"
+            hours > 0 -> "${hours}h ${String.format(java.util.Locale.US, "%02d", minutes)}m"
+            totalMinutes > 0 -> "${minutes} min"
+            durationMs > 0 -> "< 1 min"
+            else -> "En cours"
+        }
+    }
+
+    fun formatCountdownWithSeconds(durationMs: Long): String {
+        val totalSeconds = (durationMs / 1_000L).coerceAtLeast(0L)
+        val days = totalSeconds / 86_400L
+        val hours = (totalSeconds % 86_400L) / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            days > 0 -> "${days}j ${hours}h ${String.format(java.util.Locale.US, "%02d", minutes)}m"
+            hours > 0 -> String.format(java.util.Locale.US, "%dh %02dm %02ds", hours, minutes, seconds)
+            else -> String.format(java.util.Locale.US, "%02dm %02ds", minutes, seconds)
+        }
+    }
+}

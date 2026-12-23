@@ -351,15 +351,30 @@ fun GlobalBiasHeroCard(
     goldQuote: GoldSpotQuote?,
     isBusy: Boolean,
     onForceReanalyze: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSpotPollingActive: Boolean = false,
+    isMarketClosed: Boolean = false
 ) {
     val marketColors = LocalMarketColors.current
+
+    val heroAccentColor = when (synthesis?.globalBias) {
+        DirectionalBias.HAUSSIER -> marketColors.bullish
+        DirectionalBias.BAISSIER -> marketColors.bearish
+        DirectionalBias.NEUTRE, null -> MaterialTheme.colorScheme.outline
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, marketColors.goldAccent.copy(alpha = 0.35f))
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (synthesis != null && synthesis.globalBias != DirectionalBias.NEUTRE) {
+                heroAccentColor.copy(alpha = 0.52f)
+            } else {
+                MaterialTheme.colorScheme.outline
+            }
+        )
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             Image(
@@ -368,7 +383,7 @@ fun GlobalBiasHeroCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .matchParentSize()
-                    .alpha(if (marketColors.isDark) 0.24f else 0.08f)
+                    .alpha(if (marketColors.isDark) 0.045f else 0.02f)
             )
             Box(
                 modifier = Modifier
@@ -376,8 +391,8 @@ fun GlobalBiasHeroCard(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.4f),
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                                if (marketColors.isDark) heroAccentColor.copy(alpha = 0.14f) else heroAccentColor.copy(alpha = 0.06f),
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
                             )
                         )
                     )
@@ -395,11 +410,29 @@ fun GlobalBiasHeroCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "BIAIS GLOBAL XAUUSD",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = marketColors.goldAccent
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "BIAIS GLOBAL XAUUSD",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = marketColors.goldAccent
+                            )
+                            if (isSpotPollingActive && goldQuote != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(marketColors.bullish)
+                                )
+                                Text(
+                                    text = "LIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = marketColors.bullish
+                                )
+                            }
+                        }
                         if (goldQuote != null) {
                             val sign = if (goldQuote.changePercent >= 0) "+" else ""
                             val quoteColor = if (goldQuote.changePercent >= 0) {
@@ -444,6 +477,13 @@ fun GlobalBiasHeroCard(
                     }
                 }
 
+                if (goldQuote != null) {
+                    BidAskSpreadStrip(
+                        goldQuote = goldQuote,
+                        isMarketClosed = isMarketClosed
+                    )
+                }
+
                 if (synthesis == null) {
                     Text(
                         text = "En attente d'analyse IA sur les dépêches collectées…",
@@ -461,11 +501,13 @@ fun GlobalBiasHeroCard(
                             conviction = synthesis.globalConviction
                         )
                         Text(
-                            text = "${synthesis.analyzedArticleCount} news • ${TimeFormatters.formatClockTime(synthesis.generatedAtEpochMs)}",
+                            text = "${synthesis.analyzedArticleCount} news • ${TimeFormatters.formatClockTime(synthesis.generatedAtEpochMs)} EAT",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+
+                    DualHorizonBiasSection(synthesis = synthesis)
 
                     Text(
                         text = synthesis.sessionHeadlineFr,
@@ -628,7 +670,7 @@ fun NewsScalpCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "• ${TimeFormatters.formatRelativeFr(article.publishedAtEpochMs)} (${TimeFormatters.formatClockTime(article.publishedAtEpochMs)})",
+                        text = "• ${TimeFormatters.formatRelativeFr(article.publishedAtEpochMs)} (${TimeFormatters.formatClockTimeEat(article.publishedAtEpochMs)})",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -778,8 +820,8 @@ fun CalendarEventRow(
                     modifier = Modifier.width(68.dp)
                 ) {
                     Text(
-                        text = TimeFormatters.formatClockTime(event.scheduledAtEpochMs),
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "${TimeFormatters.formatClockTime(event.scheduledAtEpochMs)} EAT",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(

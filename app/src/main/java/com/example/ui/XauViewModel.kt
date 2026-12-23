@@ -13,11 +13,15 @@ import com.example.data.repository.SyncProgress
 import com.example.data.repository.XauRepository
 import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
+import com.example.model.EventImpact
+import com.example.model.ForexSessionType
 import com.example.model.GoldSpotQuote
+import com.example.model.MacroConfluenceSnapshot
 import com.example.model.MacroFactor
 import com.example.model.NewsArticle
 import com.example.model.SessionSynthesis
 import com.example.model.SourceHealth
+import com.example.model.TradingSessionHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -45,7 +49,11 @@ data class AurumUiState(
     val calendarEvents: List<EconomicEvent> = emptyList(),
     val sourceHealth: List<SourceHealth> = emptyList(),
     val goldQuote: GoldSpotQuote? = null,
+    val macroConfluence: MacroConfluenceSnapshot? = null,
     val syncProgress: SyncProgress = SyncProgress.Idle,
+    val isSpotPollingActive: Boolean = false,
+    val isEcoWeekendPaused: Boolean = false,
+    val isSniperActive: Boolean = false,
     val settings: UserSettings = UserSettings(),
     val filter: NewsFilterState = NewsFilterState(),
     val lastErrorMessage: String? = null,
@@ -72,18 +80,23 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     private val _filter = MutableStateFlow(NewsFilterState())
     private val _lastError = MutableStateFlow<String?>(null)
     private val _lastRefreshEpochMs = MutableStateFlow<Long?>(null)
+    private val _isForeground = MutableStateFlow(true)
+    private val _isSpotPollingActive = MutableStateFlow(false)
+    private val _isSniperActive = MutableStateFlow(false)
 
     private var refreshJob: Job? = null
     private var autoRefreshLoopJob: Job? = null
+    private var spotPollingLoopJob: Job? = null
+    private var sniperLoopJob: Job? = null
 
     private val baseDataFlow = combine(
         repository.sessionSynthesis,
         repository.articles,
         repository.calendarEvents,
         repository.sourceHealth,
-        repository.goldQuote
-    ) { synthesis, articles, events, health, quote ->
-        BaseMarketSnapshot(synthesis, articles, events, health, quote)
+        combine(repository.goldQuote, repository.macroConfluence) { q, c -> q to c }
+    ) { synthesis, articles, events, health, (quote, confluence) ->
+        BaseMarketSnapshot(synthesis, articles, events, health, quote, confluence)
     }
 
     val uiState: StateFlow<AurumUiState> = combine(
@@ -91,8 +104,10 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         repository.syncProgress,
         repository.settings,
         _filter,
-        combine(_lastError, _lastRefreshEpochMs) { err, ts -> err to ts }
-    ) { base, progress, settings, filter, (error, refreshTs) ->
+        combine(_lastError, _lastRefreshEpochMs, _isSpotPollingActive, _isSniperActive) { err, ts, polling, sniper ->
+            StatusFlags(err, ts, polling, sniper)
+        }
+    ) { base, progress, settings, filter, flags ->
         val filtered = base.articles.filter { article ->
             val matchesBias = filter.selectedBias == null || article.bias == filter.selectedBias
             val matchesFactor = filter.selectedFactor == null || filter.selectedFactor in article.macroFactors
@@ -107,6 +122,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasAppKey = settings.geminiApiKey.trim().isNotEmpty()
         val hasBuildKey = hasConfiguredBuildKey()
+        val weekendClosed = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
 
         AurumUiState(
             synthesis = base.synthesis,
@@ -115,11 +131,15 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             calendarEvents = base.events,
             sourceHealth = base.health,
             goldQuote = base.quote,
+            macroConfluence = base.confluence,
             syncProgress = progress,
+            isSpotPollingActive = flags.polling && !weekendClosed,
+            isEcoWeekendPaused = weekendClosed,
+            isSniperActive = flags.sniper,
             settings = settings,
             filter = filter,
-            lastErrorMessage = error,
-            lastRefreshEpochMs = refreshTs,
+            lastErrorMessage = flags.error,
+            lastRefreshEpochMs = flags.refreshTs,
             isGeminiKeyConfigured = hasAppKey || hasBuildKey,
             isUsingBuildConfigKey = !hasAppKey && hasBuildKey
         )
@@ -132,6 +152,12 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refresh(forceSynthesis = false)
         observeAutoRefreshSettings()
+        observeSpotPollingSettings()
+        observeNewsSniperMode()
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        _isForeground.value = inForeground
     }
 
     private fun observeAutoRefreshSettings() {
@@ -145,13 +171,74 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                         autoRefreshLoopJob = viewModelScope.launch {
                             while (isActive) {
                                 delay(minutes * 60_000L)
-                                if (repository.syncProgress.value == SyncProgress.Idle) {
+                                if (_isForeground.value &&
+                                    TradingSessionHelper.currentStatus().type != ForexSessionType.FERME &&
+                                    repository.syncProgress.value == SyncProgress.Idle
+                                ) {
                                     performRefresh(forceSynthesis = false)
                                 }
                             }
                         }
                     }
                 }
+        }
+    }
+
+    private fun observeSpotPollingSettings() {
+        viewModelScope.launch {
+            combine(
+                repository.settings.map { it.spotPollingSeconds }.distinctUntilChanged(),
+                _isForeground
+            ) { seconds, foreground -> seconds to foreground }
+                .collect { (seconds, foreground) ->
+                    spotPollingLoopJob?.cancel()
+                    _isSpotPollingActive.value = seconds > 0 && foreground
+                    if (seconds > 0 && foreground) {
+                        spotPollingLoopJob = viewModelScope.launch {
+                            var tick = 0
+                            while (isActive) {
+                                delay(seconds * 1_000L)
+                                val isWeekend = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
+                                if (!isWeekend && repository.syncProgress.value == SyncProgress.Idle) {
+                                    // Refresh DXY/US10Y every 3rd tick (~45-90s); key levels cached 10 min to save MB
+                                    val includeConfluence = (tick % 3 == 0)
+                                    repository.refreshSpotAndConfluenceOnly(includeConfluence)
+                                    tick++
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    /**
+     * Sniper Post-News Mode: only polls calendar JSON + spot every 20s during the exact
+     * [T-60s .. T+5m] window of a HIGH-impact XAUUSD event while Actual is still empty.
+     * Consumes 0 bytes the rest of the day.
+     */
+    private fun observeNewsSniperMode() {
+        sniperLoopJob?.cancel()
+        sniperLoopJob = viewModelScope.launch {
+            while (isActive) {
+                if (_isForeground.value && repository.syncProgress.value == SyncProgress.Idle) {
+                    val now = System.currentTimeMillis()
+                    val activeRelease = uiState.value.calendarEvents.any { ev ->
+                        ev.impact == EventImpact.HIGH &&
+                            ev.actual.isBlank() &&
+                            now in (ev.scheduledAtEpochMs - 60_000L)..(ev.scheduledAtEpochMs + 5 * 60_000L)
+                    }
+                    _isSniperActive.value = activeRelease
+                    if (activeRelease) {
+                        repository.refreshCalendarSniperOnly()
+                        delay(20_000L)
+                        continue
+                    }
+                } else {
+                    _isSniperActive.value = false
+                }
+                delay(15_000L)
+            }
         }
     }
 
@@ -209,6 +296,34 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.settingsStore.setAutoRefreshMinutes(minutes) }
     }
 
+    fun setSpotPollingSeconds(seconds: Int) {
+        viewModelScope.launch { repository.settingsStore.setSpotPollingSeconds(seconds) }
+    }
+
+    fun setMacroAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setMacroAlertsEnabled(enabled)
+            repository.syncAllAlarms(
+                macroEnabled = enabled,
+                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled
+            )
+        }
+    }
+
+    fun setHighImpactNewsAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setHighImpactNewsAlertsEnabled(enabled) }
+    }
+
+    fun setSessionBriefingAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setSessionBriefingAlertsEnabled(enabled)
+            repository.syncAllAlarms(
+                macroEnabled = uiState.value.settings.macroAlertsEnabled,
+                briefingEnabled = enabled
+            )
+        }
+    }
+
     fun toggleSourceEnabled(sourceId: String, enabled: Boolean) {
         viewModelScope.launch { repository.settingsStore.toggleSourceEnabled(sourceId, enabled) }
     }
@@ -239,6 +354,14 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         val articles: List<NewsArticle>,
         val events: List<EconomicEvent>,
         val health: List<SourceHealth>,
-        val quote: GoldSpotQuote?
+        val quote: GoldSpotQuote?,
+        val confluence: MacroConfluenceSnapshot?
+    )
+
+    private data class StatusFlags(
+        val error: String?,
+        val refreshTs: Long?,
+        val polling: Boolean,
+        val sniper: Boolean
     )
 }

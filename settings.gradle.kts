@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "AurumX"
+rootProject.name = "XauCore"
 
 include(":app")

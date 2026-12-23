@@ -3,15 +3,52 @@ package com.example.ui.components
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 object TimeFormatters {
+    val MADAGASCAR_TZ: TimeZone = TimeZone.getTimeZone("Indian/Antananarivo")
+
     fun formatClockTime(epochMs: Long): String {
-        val sdf = SimpleDateFormat("HH:mm", Locale.FRANCE)
+        val sdf = SimpleDateFormat("HH:mm", Locale.FRANCE).apply {
+            timeZone = MADAGASCAR_TZ
+        }
+        return sdf.format(Date(epochMs))
+    }
+
+    fun formatClockTimeEat(epochMs: Long): String = "${formatClockTime(epochMs)} EAT"
+
+    fun formatClockTimeWithSeconds(epochMs: Long): String {
+        val sdf = SimpleDateFormat("HH:mm:ss", Locale.FRANCE).apply {
+            timeZone = MADAGASCAR_TZ
+        }
+        return sdf.format(Date(epochMs))
+    }
+
+    fun formatMadagascarDateShort(epochMs: Long): String {
+        val sdf = SimpleDateFormat("EEE dd MMM", Locale.FRANCE).apply {
+            timeZone = MADAGASCAR_TZ
+        }
+        return sdf.format(Date(epochMs)).replaceFirstChar { it.titlecase(Locale.FRANCE) }
+    }
+
+    fun formatMadagascarDayHeader(epochMs: Long): String {
+        val sdf = SimpleDateFormat("EEEE dd MMMM", Locale.FRANCE).apply {
+            timeZone = MADAGASCAR_TZ
+        }
+        return sdf.format(Date(epochMs)).uppercase(Locale.FRANCE)
+    }
+
+    fun madagascarDayKey(epochMs: Long): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = MADAGASCAR_TZ
+        }
         return sdf.format(Date(epochMs))
     }
 
     fun formatFullDateTime(epochMs: Long): String {
-        val sdf = SimpleDateFormat("dd MMM • HH:mm", Locale.FRANCE)
+        val sdf = SimpleDateFormat("dd MMM • HH:mm 'EAT'", Locale.FRANCE).apply {
+            timeZone = MADAGASCAR_TZ
+        }
         return sdf.format(Date(epochMs))
     }
 

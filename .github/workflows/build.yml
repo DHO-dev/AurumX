@@ -60,7 +60,7 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: AurumX-debug-apk
+          name: XauCore-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -96,7 +96,7 @@ jobs:
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: AurumX-release-apk
+          name: XauCore-release-apk
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 

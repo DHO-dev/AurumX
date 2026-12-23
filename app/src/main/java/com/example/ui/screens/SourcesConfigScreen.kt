@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -45,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -56,16 +64,22 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.NewsSourceCatalog
 import com.example.model.SourceAvailability
+import com.example.notifications.XauNotificationHelper
 import com.example.ui.AurumUiState
 import com.example.ui.components.TimeFormatters
 import com.example.ui.theme.LocalMarketColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourcesConfigScreen(
     uiState: AurumUiState,
     onSaveGeminiApiKey: (String) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onSelectAutoRefreshMinutes: (Int) -> Unit,
+    onSelectSpotPollingSeconds: (Int) -> Unit,
+    onToggleMacroAlerts: (Boolean) -> Unit,
+    onToggleHighImpactNewsAlerts: (Boolean) -> Unit,
+    onToggleSessionBriefingAlerts: (Boolean) -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
     onClearCacheAndRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -73,10 +87,37 @@ fun SourcesConfigScreen(
     val marketColors = LocalMarketColors.current
     val healthById = uiState.sourceHealth.associateBy { it.sourceId }
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
 
     var draftApiKey by rememberSaveable { mutableStateOf(uiState.settings.geminiApiKey) }
     var showApiKey by rememberSaveable { mutableStateOf(false) }
     var savedFeedback by remember { mutableStateOf(false) }
+    var hasNotifPermission by remember {
+        mutableStateOf(XauNotificationHelper.hasNotificationPermission(context))
+    }
+    var pendingPermissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+        if (granted) {
+            pendingPermissionAction?.invoke()
+        }
+        pendingPermissionAction = null
+    }
+
+    fun requestThenRun(action: () -> Unit) {
+        if (XauNotificationHelper.hasNotificationPermission(context)) {
+            hasNotifPermission = true
+            action()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingPermissionAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
 
     LaunchedEffect(uiState.settings.geminiApiKey) {
         if (uiState.settings.geminiApiKey != draftApiKey && draftApiKey.isEmpty()) {
@@ -96,7 +137,7 @@ fun SourcesConfigScreen(
                 color = marketColors.goldAccent
             )
             Text(
-                text = "Transparence complète des flux financiers connectés à AurumX. Toute source inaccessible est signalée explicitement sans jamais générer d'information fictive.",
+                text = "Transparence complète des flux financiers connectés à XauCore. Toute source inaccessible est signalée explicitement sans jamais générer d'information fictive.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -309,11 +350,11 @@ fun SourcesConfigScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Thème Terminal Sombre (Obsidian)",
+                                text = "Thème Pro Noir / Vert / Rouge",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Optimisé pour la lecture prolongée en session.",
+                                text = "Palette terminal contrastée optimisée pour le scalping.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -327,10 +368,10 @@ fun SourcesConfigScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Actualisation automatique",
+                            text = "Actualisation complète (news + IA)",
                             style = MaterialTheme.typography.titleSmall
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0 to "Manuel", 2 to "2 min", 5 to "5 min", 10 to "10 min").forEach { (mins, label) ->
                                 FilterChip(
                                     selected = uiState.settings.autoRefreshMinutes == mins,
@@ -340,6 +381,32 @@ fun SourcesConfigScreen(
                                 )
                             }
                         }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Prix Spot en direct (0 quota IA)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "Off", 15 to "15 s", 20 to "20 s", 30 to "30 s", 60 to "60 s").forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = uiState.settings.spotPollingSeconds == sec,
+                                    onClick = { onSelectSpotPollingSeconds(sec) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("spot_polling_$sec")
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (uiState.isEcoWeekendPaused) {
+                                "Mode Éco Data : pause automatique active (marché fermé le week-end)."
+                            } else {
+                                "Mode Éco Data actif : pause week-end, écran éteint, niveaux mis en cache 10 min et Sniper activé uniquement autour des annonces rouges."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = marketColors.goldAccent
+                        )
                     }
 
                     OutlinedButton(
@@ -355,6 +422,125 @@ fun SourcesConfigScreen(
                         Text(
                             text = "  Purger le cache local et réanalyser",
                             style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+
+        // Local notifications for volatility & briefings
+        item {
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = marketColors.goldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ALERTES & BRIEFINGS LOCAUX",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = marketColors.goldAccent
+                        )
+                    }
+
+                    if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Text(
+                            text = "L'autorisation de notification Android sera demandée lors de l'activation d'une alerte.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Annonces majeures (15 min avant)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Rappel avant NFP, CPI, PCE, FOMC et décisions de taux.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.macroAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled) requestThenRun { onToggleMacroAlerts(true) }
+                                else onToggleMacroAlerts(false)
+                            },
+                            modifier = Modifier.testTag("macro_alerts_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Dépêches fort impact (≥ 8/10)",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Alerte immédiate lorsqu'une news majeure est analysée par l'IA.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.highImpactNewsAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled) requestThenRun { onToggleHighImpactNewsAlerts(true) }
+                                else onToggleHighImpactNewsAlerts(false)
+                            },
+                            modifier = Modifier.testTag("news_alerts_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Briefings Londres & New York",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "Rappels en semaine à 10h45 EAT (Londres) et 15h45 EAT (NY).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.sessionBriefingAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled) requestThenRun { onToggleSessionBriefingAlerts(true) }
+                                else onToggleSessionBriefingAlerts(false)
+                            },
+                            modifier = Modifier.testTag("briefing_alerts_switch")
                         )
                     }
                 }
@@ -421,9 +607,9 @@ fun SourcesConfigScreen(
                     if (health != null) {
                         val statusLine = when (health.availability) {
                             SourceAvailability.ONLINE ->
-                                "Statut : ${health.availability.labelFr} • ${health.itemCount} éléments • ${TimeFormatters.formatClockTime(health.lastCheckedEpochMs)}"
+                                "Statut : ${health.availability.labelFr} • ${health.itemCount} éléments • ${TimeFormatters.formatClockTimeEat(health.lastCheckedEpochMs)}"
                             SourceAvailability.UNAVAILABLE ->
-                                "Statut : Indisponible (${health.errorMessage ?: "erreur"}) • ${TimeFormatters.formatClockTime(health.lastCheckedEpochMs)}"
+                                "Statut : Indisponible (${health.errorMessage ?: "erreur"}) • ${TimeFormatters.formatClockTimeEat(health.lastCheckedEpochMs)}"
                             SourceAvailability.DISABLED ->
                                 "Statut : Désactivée"
                         }

@@ -3,6 +3,8 @@ package com.example.ai
 import android.util.Log
 import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
+import com.example.model.GoldSpotQuote
+import com.example.model.MacroConfluenceSnapshot
 import com.example.model.MacroDriverStatus
 import com.example.model.MacroFactor
 import com.example.model.NewsArticle
@@ -347,9 +349,15 @@ class XauFundamentalAnalyzer {
         val rootProps = JSONObject()
             .put("globalBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais fondamental global actuel sur XAUUSD"))
             .put("globalConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction globale de 0 à 100"))
+            .put("scalpingBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais court terme Scalping M5-M15 (réaction aux dernières dépêches et annonces imminentes)"))
+            .put("scalpingConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction Scalping M5-M15 de 0 à 100"))
+            .put("scalpingBriefFr", JSONObject().put("type", "STRING").put("description", "Consigne Scalping M5-M15 en 1 phrase courte et directe"))
+            .put("intradayBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais Day Trading H1-H4 (tendance macro de la journée, DXY, US10Y, banques centrales)"))
+            .put("intradayConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction Day Trading H1-H4 de 0 à 100"))
+            .put("intradayBriefFr", JSONObject().put("type", "STRING").put("description", "Consigne Day Trading H1-H4 en 1 phrase courte et directe"))
             .put("sessionHeadlineFr", JSONObject().put("type", "STRING").put("description", "Titre synthétique court de la session XAUUSD (max 10 mots)"))
-            .put("sessionBriefFr", JSONObject().put("type", "STRING").put("description", "Synthèse opérationnelle scalping en 2-3 phrases"))
-            .put("scalpingRiskAlertFr", JSONObject().put("type", "STRING").put("description", "Alerte volatilité / catalyseur macro imminent à surveiller en scalping"))
+            .put("sessionBriefFr", JSONObject().put("type", "STRING").put("description", "Synthèse opérationnelle en 2 phrases"))
+            .put("scalpingRiskAlertFr", JSONObject().put("type", "STRING").put("description", "Alerte volatilité / catalyseur macro imminent à surveiller"))
             .put(
                 "drivers",
                 JSONObject()
@@ -367,6 +375,12 @@ class XauFundamentalAnalyzer {
                     listOf(
                         "globalBias",
                         "globalConviction",
+                        "scalpingBias",
+                        "scalpingConviction",
+                        "scalpingBriefFr",
+                        "intradayBias",
+                        "intradayConviction",
+                        "intradayBriefFr",
                         "sessionHeadlineFr",
                         "sessionBriefFr",
                         "scalpingRiskAlertFr",
@@ -631,8 +645,8 @@ class XauFundamentalAnalyzer {
     ): List<AnalyzedArticleOutput> {
         if (rawItems.isEmpty()) return emptyList()
 
-        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'UTC'", Locale.FRANCE).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
+            timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
         }
 
         val itemsPrompt = buildString {
@@ -692,10 +706,12 @@ class XauFundamentalAnalyzer {
         articles: List<NewsArticle>,
         upcomingEvents: List<EconomicEvent>,
         sourceHash: String,
-        apiKey: String
+        apiKey: String,
+        goldQuote: GoldSpotQuote? = null,
+        confluence: MacroConfluenceSnapshot? = null
     ): SessionSynthesis {
-        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'UTC'", Locale.FRANCE).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
+            timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
         }
 
         val topArticles = articles
@@ -708,8 +724,34 @@ class XauFundamentalAnalyzer {
             .take(8)
 
         val prompt = buildString {
-            appendLine("Produis le tableau de bord synthétique global XAUUSD pour une session de scalping immédiate.")
-            appendLine("Heure actuelle UTC : ${timeFmt.format(Date())}")
+            appendLine("Produis le tableau de bord synthétique global XAUUSD avec une DOUBLE lecture explicite :")
+            appendLine("1. SCALPING (M5-M15) : biais très court terme selon les dernières dépêches urgentes et la volatilité immédiate.")
+            appendLine("2. DAY TRADING (H1-H4) : biais directeur de la journée selon la macro (Fed, DXY, US10Y, banques centrales).")
+            appendLine("Heure actuelle à Madagascar (EAT / UTC+3) : ${timeFmt.format(Date())}")
+            appendLine("IMPORTANT : Toutes les heures citées dans ta réponse doivent être exclusivement à l'heure de Madagascar (EAT), jamais en UTC.")
+            if (goldQuote != null || confluence?.dxy != null || confluence?.us10y != null || confluence?.keyLevels?.hasAnyLevel == true) {
+                appendLine()
+                appendLine("=== CONTEXTE MARCHÉ LIVE (CONFLUENCE) ===")
+                goldQuote?.let {
+                    appendLine("- XAUUSD Spot: ${String.format(Locale.US, "%.2f", it.price)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
+                }
+                confluence?.dxy?.let {
+                    appendLine("- DXY (Dollar Index): ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
+                }
+                confluence?.us10y?.let {
+                    appendLine("- US10Y (Taux US 10 ans): ${String.format(Locale.US, "%.2f%%", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
+                }
+                confluence?.keyLevels?.let { lvl ->
+                    val parts = buildList {
+                        lvl.todayOpen?.let { add("Open=${String.format(Locale.US, "%.2f", it)}") }
+                        lvl.previousDayHigh?.let { add("PDH=${String.format(Locale.US, "%.2f", it)}") }
+                        lvl.previousDayLow?.let { add("PDL=${String.format(Locale.US, "%.2f", it)}") }
+                        lvl.asianRangeHigh?.let { add("AsieH=${String.format(Locale.US, "%.2f", it)}") }
+                        lvl.asianRangeLow?.let { add("AsieL=${String.format(Locale.US, "%.2f", it)}") }
+                    }
+                    if (parts.isNotEmpty()) appendLine("- Niveaux clés: ${parts.joinToString(" | ")}")
+                }
+            }
             appendLine()
             appendLine("=== DERNIÈRES ACTUALITÉS ANALYSÉES (${topArticles.size}) ===")
             topArticles.forEach { a ->
@@ -752,16 +794,25 @@ class XauFundamentalAnalyzer {
             }
         }
 
+        val globalBias = DirectionalBias.fromRaw(root.optString("globalBias"))
+        val globalConviction = root.optInt("globalConviction", 50).coerceIn(0, 100)
+
         return SessionSynthesis(
-            globalBias = DirectionalBias.fromRaw(root.optString("globalBias")),
-            globalConviction = root.optInt("globalConviction", 50).coerceIn(0, 100),
+            globalBias = globalBias,
+            globalConviction = globalConviction,
             sessionHeadlineFr = root.optString("sessionHeadlineFr").trim(),
             sessionBriefFr = root.optString("sessionBriefFr").trim(),
             drivers = drivers,
             scalpingRiskAlertFr = root.optString("scalpingRiskAlertFr").trim(),
             generatedAtEpochMs = System.currentTimeMillis(),
             analyzedArticleCount = topArticles.size,
-            sourceHash = sourceHash
+            sourceHash = sourceHash,
+            scalpingBias = DirectionalBias.fromRaw(root.optString("scalpingBias").ifBlank { globalBias.name }),
+            scalpingConviction = root.optInt("scalpingConviction", globalConviction).coerceIn(0, 100),
+            scalpingBriefFr = root.optString("scalpingBriefFr").trim(),
+            intradayBias = DirectionalBias.fromRaw(root.optString("intradayBias").ifBlank { globalBias.name }),
+            intradayConviction = root.optInt("intradayConviction", globalConviction).coerceIn(0, 100),
+            intradayBriefFr = root.optString("intradayBriefFr").trim()
         )
     }
 
@@ -771,14 +822,15 @@ class XauFundamentalAnalyzer {
     ): List<AnalyzedCalendarOutput> {
         if (events.isEmpty()) return emptyList()
 
-        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'UTC'", Locale.FRANCE).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
+            timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
         }
 
         val prompt = buildString {
             appendLine("Analyse les annonces économiques majeures suivantes (NFP, CPI, PCE, FOMC, Fed, PIB, ISM, banques centrales) exclusivement pour anticiper leur direction sur l'or (XAUUSD) en scalping.")
             appendLine("Consignes précises :")
             appendLine("- Retourne une entrée par événement avec le même `id` exact.")
+            appendLine("- Exprime toute heure mentionnée uniquement à l'heure de Madagascar (EAT / UTC+3), jamais en UTC.")
             appendLine("- Si le chiffre `Réel` est déjà publié : base le biais sur l'écart réel entre `Réel` et `Prévision` (surprise hawkish/USD fort -> BAISSIER XAUUSD ; surprise dovish/USD faible -> HAUSSIER XAUUSD).")
             appendLine("- Si l'annonce est à venir (`Réel` absent) : évalue le biais attendu selon `Prévision` vs `Précédent` (ou `NEUTRE` si attente en ligne / binaire comme FOMC) et indique dans `scenarioFr` la règle exacte de déclenchement (ex: 'Si Réel < Prév → HAUSSIER XAU | Si Réel > Prév → BAISSIER XAU', ou pour chômage 'Si Réel > Prév → HAUSSIER XAU | Si Réel < Prév → BAISSIER XAU').")
             appendLine("- Fais très attention à la logique inverse du taux de chômage / inscriptions chômage (chômage en hausse = économie plus faible = HAUSSIER XAUUSD) vs inflation/NFP/PIB/taux (plus fort = hawkish = BAISSIER XAUUSD).")

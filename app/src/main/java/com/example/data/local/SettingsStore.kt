@@ -17,7 +17,11 @@ data class UserSettings(
     val autoRefreshMinutes: Int = 5,
     val disabledSourceIds: Set<String> = emptySet(),
     val minImpactScore: Int = 1,
-    val geminiApiKey: String = ""
+    val geminiApiKey: String = "",
+    val spotPollingSeconds: Int = 20,
+    val macroAlertsEnabled: Boolean = false,
+    val highImpactNewsAlertsEnabled: Boolean = false,
+    val sessionBriefingAlertsEnabled: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -27,6 +31,10 @@ class SettingsStore(private val context: Context) {
         val DISABLED_SOURCES = stringSetPreferencesKey("disabled_sources")
         val MIN_IMPACT = intPreferencesKey("min_impact")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val SPOT_POLLING_SECONDS = intPreferencesKey("spot_polling_seconds")
+        val MACRO_ALERTS_ENABLED = booleanPreferencesKey("macro_alerts_enabled")
+        val HIGH_IMPACT_NEWS_ALERTS = booleanPreferencesKey("high_impact_news_alerts")
+        val SESSION_BRIEFING_ALERTS = booleanPreferencesKey("session_briefing_alerts")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -35,7 +43,11 @@ class SettingsStore(private val context: Context) {
             autoRefreshMinutes = prefs[Keys.AUTO_REFRESH_MINUTES] ?: 5,
             disabledSourceIds = prefs[Keys.DISABLED_SOURCES] ?: emptySet(),
             minImpactScore = prefs[Keys.MIN_IMPACT] ?: 1,
-            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: ""
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            spotPollingSeconds = prefs[Keys.SPOT_POLLING_SECONDS] ?: 20,
+            macroAlertsEnabled = prefs[Keys.MACRO_ALERTS_ENABLED] ?: false,
+            highImpactNewsAlertsEnabled = prefs[Keys.HIGH_IMPACT_NEWS_ALERTS] ?: false,
+            sessionBriefingAlertsEnabled = prefs[Keys.SESSION_BRIEFING_ALERTS] ?: false
         )
     }
 
@@ -61,5 +73,21 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setGeminiApiKey(apiKey: String) {
         context.dataStore.edit { it[Keys.GEMINI_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setSpotPollingSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.SPOT_POLLING_SECONDS] = seconds.coerceAtLeast(0) }
+    }
+
+    suspend fun setMacroAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.MACRO_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setHighImpactNewsAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HIGH_IMPACT_NEWS_ALERTS] = enabled }
+    }
+
+    suspend fun setSessionBriefingAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SESSION_BRIEFING_ALERTS] = enabled }
     }
 }

@@ -1,56 +1,113 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EventBusy
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.remote.XauCalendarFilter
+import com.example.data.repository.SyncProgress
 import com.example.model.EventImpact
 import com.example.model.SourceAvailability
 import com.example.ui.AurumUiState
-import com.example.ui.components.CalendarEventRow
+import com.example.ui.components.CalendarDayTableHeader
+import com.example.ui.components.NewsLockoutBanner
+import com.example.ui.components.NextCatalystLiveBanner
 import com.example.ui.components.TimeFormatters
+import com.example.ui.components.TradingEconomicsEventRow
 import com.example.ui.theme.LocalMarketColors
+import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(
     uiState: AurumUiState,
+    onRefresh: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
-    var onlyHighImpact by remember { mutableStateOf(false) }
-    var onlyUsd by remember { mutableStateOf(false) }
-    var onlyUpcoming by remember { mutableStateOf(true) }
+    var onlyHighImpact by rememberSaveable { mutableStateOf(false) }
+    var onlyUsd by rememberSaveable { mutableStateOf(false) }
+    var onlyUpcoming by rememberSaveable { mutableStateOf(false) }
+    var onlyPublished by rememberSaveable { mutableStateOf(false) }
+    var expandedEventId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val now = System.currentTimeMillis()
-    val filteredEvents = remember(uiState.calendarEvents, onlyHighImpact, onlyUsd, onlyUpcoming) {
-        uiState.calendarEvents.filter { ev ->
+    // Live 1-second timer synced to whole seconds for exact countdowns
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val current = System.currentTimeMillis()
+            nowMs = current
+            val delayMs = (1_000L - (current % 1_000L)).coerceIn(100L, 1_000L)
+            delay(delayMs)
+        }
+    }
+
+    // Enforce strict XAUUSD-impact filter even on cached events
+    val xauEvents = remember(uiState.calendarEvents) {
+        uiState.calendarEvents
+            .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
+            .sortedBy { it.scheduledAtEpochMs }
+    }
+
+    // Next live catalyst banner prioritizes upcoming HIGH-impact XAUUSD news
+    val nextCatalyst = remember(xauEvents, nowMs / 5_000L) {
+        val upcomingHigh = xauEvents.firstOrNull {
+            it.impact == EventImpact.HIGH && it.scheduledAtEpochMs >= nowMs - 5 * 60_000L && it.actual.isBlank()
+        }
+        upcomingHigh
+            ?: xauEvents.firstOrNull { it.scheduledAtEpochMs >= nowMs - 5 * 60_000L && it.actual.isBlank() }
+            ?: xauEvents.lastOrNull { it.actual.isNotBlank() }
+    }
+
+    val filteredEvents = remember(xauEvents, onlyHighImpact, onlyUsd, onlyUpcoming, onlyPublished, nowMs / 30_000L) {
+        xauEvents.filter { ev ->
             (!onlyHighImpact || ev.impact == EventImpact.HIGH) &&
                 (!onlyUsd || ev.country == "USD") &&
-                (!onlyUpcoming || ev.scheduledAtEpochMs >= now - 1_800_000L)
+                (!onlyUpcoming || ev.scheduledAtEpochMs >= nowMs - 5 * 60_000L) &&
+                (!onlyPublished || ev.actual.isNotBlank())
         }
+    }
+
+    // Group strictly by Madagascar calendar day (EAT / UTC+3)
+    val groupedByDay = remember(filteredEvents) {
+        filteredEvents.groupBy { TimeFormatters.madagascarDayKey(it.scheduledAtEpochMs) }
+            .entries
+            .toList()
     }
 
     val calendarSourceHealth = uiState.sourceHealth.firstOrNull { it.sourceId == "ff_calendar" }
@@ -62,13 +119,36 @@ fun CalendarScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "CALENDRIER XAUUSD",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = marketColors.goldAccent
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = marketColors.goldAccent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "${TimeFormatters.formatClockTimeWithSeconds(nowMs)} EAT",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
             Text(
-                text = "CALENDRIER MACRO XAUUSD",
-                style = MaterialTheme.typography.labelLarge,
-                color = marketColors.goldAccent
-            )
-            Text(
-                text = "Uniquement les annonces impactant XAUUSD : macro USD (Fed, CPI, PCE, NFP, PIB…) et décisions de taux majeures (BCE, BoE, BoJ).",
+                text = "Format Trading Economics filtré XAUUSD : Actuel, Précédent, Prévision et compte à rebours live à l'heure de Madagascar (UTC+3).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -76,7 +156,8 @@ fun CalendarScreen(
             if (calendarSourceHealth?.availability == SourceAvailability.UNAVAILABLE) {
                 Surface(
                     shape = MaterialTheme.shapes.small,
-                    color = marketColors.bearishContainer
+                    color = marketColors.bearishContainer,
+                    border = BorderStroke(1.dp, marketColors.bearish.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = "Source calendrier indisponible (${calendarSourceHealth.errorMessage ?: "erreur réseau"}). Aucun événement fictif généré.",
@@ -90,9 +171,33 @@ fun CalendarScreen(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
+                        selected = !onlyUpcoming && !onlyHighImpact && !onlyUsd && !onlyPublished,
+                        onClick = {
+                            onlyUpcoming = false
+                            onlyHighImpact = false
+                            onlyUsd = false
+                            onlyPublished = false
+                        },
+                        label = { Text("Tous (${xauEvents.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        ),
+                        modifier = Modifier.testTag("calendar_filter_all")
+                    )
+                }
+                item {
+                    FilterChip(
                         selected = onlyUpcoming,
-                        onClick = { onlyUpcoming = !onlyUpcoming },
+                        onClick = {
+                            onlyUpcoming = !onlyUpcoming
+                            if (onlyUpcoming) onlyPublished = false
+                        },
                         label = { Text("À venir") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        ),
                         modifier = Modifier.testTag("calendar_filter_upcoming")
                     )
                 }
@@ -100,7 +205,11 @@ fun CalendarScreen(
                     FilterChip(
                         selected = onlyHighImpact,
                         onClick = { onlyHighImpact = !onlyHighImpact },
-                        label = { Text("Impact Fort") },
+                        label = { Text("Fort impact") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bearishContainer,
+                            selectedLabelColor = marketColors.bearish
+                        ),
                         modifier = Modifier.testTag("calendar_filter_high")
                     )
                 }
@@ -108,64 +217,133 @@ fun CalendarScreen(
                     FilterChip(
                         selected = onlyUsd,
                         onClick = { onlyUsd = !onlyUsd },
-                        label = { Text("USD uniquement") },
+                        label = { Text("USD / Fed") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        ),
                         modifier = Modifier.testTag("calendar_filter_usd")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = onlyPublished,
+                        onClick = {
+                            onlyPublished = !onlyPublished
+                            if (onlyPublished) onlyUpcoming = false
+                        },
+                        label = { Text("Publiés") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        ),
+                        modifier = Modifier.testTag("calendar_filter_published")
                     )
                 }
             }
         }
 
-        if (filteredEvents.isEmpty()) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.EventBusy,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = stringResource(R.string.empty_calendar_title),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = stringResource(R.string.empty_calendar_body),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (onlyUpcoming && uiState.calendarEvents.isNotEmpty()) {
-                        androidx.compose.material3.OutlinedButton(
-                            onClick = { onlyUpcoming = false },
-                            modifier = Modifier.testTag("calendar_show_past_button")
-                        ) {
-                            Text("Voir les événements de la semaine (${uiState.calendarEvents.size})")
-                        }
-                    }
-                }
-            }
-        } else {
+        PullToRefreshBox(
+            isRefreshing = uiState.syncProgress != SyncProgress.Idle,
+            onRefresh = onRefresh,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredEvents, key = { it.id }) { event ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = TimeFormatters.formatFullDateTime(event.scheduledAtEpochMs),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                item(key = "calendar_news_lockout") {
+                    NewsLockoutBanner(
+                        calendarEvents = xauEvents,
+                        isSniperActive = uiState.isSniperActive
+                    )
+                }
+
+                if (nextCatalyst != null) {
+                    item(key = "next_catalyst_live") {
+                        NextCatalystLiveBanner(
+                            event = nextCatalyst,
+                            nowMs = nowMs
                         )
-                        CalendarEventRow(event = event)
+                    }
+                }
+
+                if (groupedByDay.isEmpty()) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.EventBusy,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = stringResource(R.string.empty_calendar_title),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = stringResource(R.string.empty_calendar_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if ((onlyUpcoming || onlyHighImpact || onlyUsd || onlyPublished) && xauEvents.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onlyUpcoming = false
+                                            onlyHighImpact = false
+                                            onlyUsd = false
+                                            onlyPublished = false
+                                        },
+                                        modifier = Modifier.testTag("calendar_reset_filters_button")
+                                    ) {
+                                        Text("Afficher la semaine XAUUSD (${xauEvents.size})")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    groupedByDay.forEach { (dayKey, dayEvents) ->
+                        item(key = "day_table_$dayKey") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    CalendarDayTableHeader(
+                                        dayLabel = TimeFormatters.formatMadagascarDayHeader(dayEvents.first().scheduledAtEpochMs),
+                                        eventCount = dayEvents.size
+                                    )
+                                    dayEvents.forEachIndexed { index, event ->
+                                        TradingEconomicsEventRow(
+                                            event = event,
+                                            nowMs = nowMs,
+                                            isExpanded = expandedEventId == event.id,
+                                            onToggleExpand = {
+                                                expandedEventId = if (expandedEventId == event.id) null else event.id
+                                            }
+                                        )
+                                        if (index < dayEvents.lastIndex) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

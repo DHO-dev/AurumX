@@ -69,18 +69,18 @@ object XauRelevanceFilter {
 }
 
 object XauCalendarFilter {
-    private val usdNoiseRegex = Regex(
-        pattern = "\\b(crude oil inventories|natural gas storage|rig count|beef|pork)\\b",
+    private val noiseRegex = Regex(
+        pattern = "\\b(crude oil|natural gas|gasoline|distillate|rig count|baker hughes|api weekly|beef|pork|corn|wheat|soybean|cotton|sugar|dairy|auction|redbook|nahb|nfib|mba mortgage|mortgage|pending home|existing home|new home|building permits|housing starts|wholesale inventories|business inventories|consumer credit|tic long-term|import prices|export prices|factory orders|vehicle sales|ward's|challenger|ibd/tipp|rcmd)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
     private val usdKeyDriversRegex = Regex(
-        pattern = "\\b(fomc|fed|powell|cpi|pce|ppi|nfp|non-farm|payroll|unemployment|jobless|gdp|ism|pmi|retail sales|adp|jolts|treasury|rate|inflation|beige book|michigan)\\b",
+        pattern = "\\b(fomc|fed|federal reserve|powell|waller|williams|bowman|barkin|kashkari|goolsbee|bostic|daly|cpi|pce|ppi|nfp|non-farm|nonfarm|payroll|unemployment|jobless|average hourly|jolts|adp|gdp|ism|pmi|retail sales|durable goods|consumer confidence|michigan|treasury|yield|rate|inflation|beige book|jackson hole|minutes|trade balance|empire state|philly fed|industrial production|core)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
-    private val dxyCentralBankRegex = Regex(
-        pattern = "\\b(interest rate|monetary policy|ecb|lagarde|boe|bailey|boj|ueda|press conference|refinancing rate|bank rate|policy rate)\\b",
+    private val majorCentralBankGoldRegex = Regex(
+        pattern = "\\b(interest rate|monetary policy|rate decision|policy rate|bank rate|refinancing rate|press conference|ecb|lagarde|boe|bailey|boj|ueda|snb|pboc|cpi|inflation|gdp|gold)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
@@ -89,18 +89,26 @@ object XauCalendarFilter {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return false
 
-        if (code == "USD") {
-            if (usdNoiseRegex.containsMatchIn(cleanTitle)) return false
-            return impact == EventImpact.HIGH ||
-                impact == EventImpact.MEDIUM ||
-                usdKeyDriversRegex.containsMatchIn(cleanTitle)
-        }
+        // Filter out non-gold commodity/local housing/minor survey noise
+        if (noiseRegex.containsMatchIn(cleanTitle) && impact != EventImpact.HIGH) return false
+        if (cleanTitle.contains("crude oil", ignoreCase = true) ||
+            cleanTitle.contains("natural gas", ignoreCase = true) ||
+            cleanTitle.contains("rig count", ignoreCase = true)
+        ) return false
 
-        if (code in setOf("EUR", "GBP", "JPY") && impact == EventImpact.HIGH) {
-            return dxyCentralBankRegex.containsMatchIn(cleanTitle)
+        return when (code) {
+            "USD" -> when (impact) {
+                EventImpact.HIGH -> true
+                EventImpact.MEDIUM -> usdKeyDriversRegex.containsMatchIn(cleanTitle)
+                EventImpact.LOW -> usdKeyDriversRegex.containsMatchIn(cleanTitle) &&
+                    (cleanTitle.contains("fomc", ignoreCase = true) ||
+                        cleanTitle.contains("powell", ignoreCase = true) ||
+                        cleanTitle.contains("fed ", ignoreCase = true))
+            }
+            "EUR", "GBP", "JPY", "CHF", "CNY" ->
+                impact == EventImpact.HIGH && majorCentralBankGoldRegex.containsMatchIn(cleanTitle)
+            else -> false
         }
-
-        return false
     }
 }
 
@@ -118,7 +126,7 @@ class MarketFeedClient {
             try {
                 val request = Request.Builder()
                     .url(source.feedUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
                     .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
                     .build()
 
@@ -204,7 +212,7 @@ class MarketFeedClient {
         try {
             val request = Request.Builder()
                 .url(source.feedUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
                 .header("Accept", "application/json")
                 .build()
 
@@ -330,17 +338,23 @@ class MarketFeedClient {
         val changePct: Double
     )
 
+    private data class SwissquoteBbo(
+        val bid: Double,
+        val ask: Double,
+        val mid: Double
+    )
+
     private data class ParallelQuoteFetch(
-        val swissSpot: Double?,
+        val swissBbo: SwissquoteBbo?,
         val tvSpot: TradingViewSpotSnapshot?,
         val goldPriceOrg: GoldPriceOrgSnapshot?,
         val yahooXauSpot: YahooQuoteSnapshot?
     )
 
-    private fun fetchSwissquoteSpotMid(url: String): Double? {
+    private fun fetchSwissquoteBbo(url: String): SwissquoteBbo? {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
             .header("Accept", "application/json")
             .build()
 
@@ -351,21 +365,21 @@ class MarketFeedClient {
             for (i in 0 until arr.length()) {
                 val entry = arr.optJSONObject(i) ?: continue
                 val profiles = entry.optJSONArray("spreadProfilePrices") ?: continue
-                var fallbackMid: Double? = null
+                var fallbackBbo: SwissquoteBbo? = null
                 for (j in 0 until profiles.length()) {
                     val tier = profiles.optJSONObject(j) ?: continue
                     val bid = tier.optDouble("bid", Double.NaN)
                     val ask = tier.optDouble("ask", Double.NaN)
-                    if (!bid.isNaN() && !ask.isNaN() && bid > 0.0 && ask > 0.0) {
-                        val mid = (bid + ask) / 2.0
+                    if (!bid.isNaN() && !ask.isNaN() && bid > 0.0 && ask > 0.0 && ask >= bid) {
+                        val bbo = SwissquoteBbo(bid = bid, ask = ask, mid = (bid + ask) / 2.0)
                         val profileName = tier.optString("spreadProfile").lowercase(Locale.US)
                         if (profileName == "standard" || profileName == "prime") {
-                            return mid
+                            return bbo
                         }
-                        if (fallbackMid == null) fallbackMid = mid
+                        if (fallbackBbo == null) fallbackBbo = bbo
                     }
                 }
-                if (fallbackMid != null) return fallbackMid
+                if (fallbackBbo != null) return fallbackBbo
             }
             return null
         }
@@ -475,7 +489,7 @@ class MarketFeedClient {
         val url = "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1h&range=5d"
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
             .header("Accept", "application/json")
             .build()
 
@@ -534,7 +548,7 @@ class MarketFeedClient {
     private fun fetchStooqSpotOpen(): Double? {
         val request = Request.Builder()
             .url("https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
             .header("Accept", "text/csv,text/plain,*/*")
             .build()
 
@@ -552,7 +566,7 @@ class MarketFeedClient {
     private fun fetchGoldApiSpot(): Double? {
         val request = Request.Builder()
             .url("https://api.gold-api.com/price/XAU")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AurumX/1.0")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
             .header("Accept", "application/json")
             .build()
 
@@ -570,7 +584,7 @@ class MarketFeedClient {
         try {
             val fetched = coroutineScope {
                 val swissDeferred = async {
-                    runCatching { fetchSwissquoteSpotMid(source.feedUrl) }
+                    runCatching { fetchSwissquoteBbo(source.feedUrl) }
                         .onFailure { Log.w(TAG, "Swissquote XAUUSD spot fetch failed", it) }
                         .getOrNull()
                 }
@@ -590,14 +604,15 @@ class MarketFeedClient {
                         .getOrNull()
                 }
                 ParallelQuoteFetch(
-                    swissSpot = swissDeferred.await(),
+                    swissBbo = swissDeferred.await(),
                     tvSpot = tvDeferred.await(),
                     goldPriceOrg = gpDeferred.await(),
                     yahooXauSpot = yahooSpotDeferred.await()
                 )
             }
 
-            val swissPrice = fetched.swissSpot
+            val swissBbo = fetched.swissBbo
+            val swissPrice = swissBbo?.mid
             val tvData = fetched.tvSpot
             val gpData = fetched.goldPriceOrg
             val yahooData = fetched.yahooXauSpot
@@ -653,7 +668,9 @@ class MarketFeedClient {
                         price = swissPrice,
                         changePercent = resolveChangePct(swissPrice),
                         updatedAtEpochMs = now,
-                        sourceName = "Swissquote Spot XAU/USD"
+                        sourceName = "Swissquote Spot XAU/USD",
+                        bid = swissBbo.bid,
+                        ask = swissBbo.ask
                     )
                 }
                 tvData != null -> {

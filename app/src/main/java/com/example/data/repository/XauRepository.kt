@@ -15,6 +15,7 @@ import com.example.data.local.SessionSynthesisEntity
 import com.example.data.local.SettingsStore
 import com.example.data.local.SourceHealthEntity
 import com.example.data.local.UserSettings
+import com.example.data.remote.MacroConfluenceClient
 import com.example.data.remote.MarketFeedClient
 import com.example.data.remote.RssFeedParser
 import com.example.data.remote.XauCalendarFilter
@@ -22,6 +23,7 @@ import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
+import com.example.model.MacroConfluenceSnapshot
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
 import com.example.model.RawNewsItem
@@ -29,6 +31,7 @@ import com.example.model.ScalpingHorizon
 import com.example.model.SessionSynthesis
 import com.example.model.SourceAvailability
 import com.example.model.SourceHealth
+import com.example.notifications.XauNotificationHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.map
 private const val TAG = "XauRepository"
 private const val SYNTHESIS_CACHE_TTL_MS = 5 * 60 * 1000L // 5 min cache to limit AI API costs
 private const val CALENDAR_CACHE_TTL_MS = 15 * 60 * 1000L // 15 min cache to prevent HTTP 429 on FairEconomy
+private const val LEVELS_REFRESH_TTL_MS = 10 * 60 * 1000L // 10 min cache to save mobile data
 private const val MAX_NEW_ARTICLES_PER_BATCH = 5
 private const val AI_INTER_CALL_SPACING_MS = 650L
 private const val ARTICLE_RETENTION_MS = 48 * 60 * 60 * 1000L
@@ -62,10 +66,18 @@ data class RefreshOutcome(
     val networkWarning: String? = null
 )
 
+private data class ParallelRefreshBundle(
+    val newsResults: List<com.example.data.remote.FeedFetchResult>,
+    val calendarResult: com.example.data.remote.CalendarFetchResult?,
+    val quoteResult: com.example.data.remote.QuoteFetchResult?,
+    val confluence: MacroConfluenceSnapshot?
+)
+
 class XauRepository(
     private val context: Context,
     private val database: AurumDatabase,
     private val feedClient: MarketFeedClient,
+    private val confluenceClient: MacroConfluenceClient = MacroConfluenceClient(),
     private val analyzer: XauFundamentalAnalyzer,
     val settingsStore: SettingsStore
 ) {
@@ -91,11 +103,109 @@ class XauRepository(
     private val _goldQuote = MutableStateFlow<GoldSpotQuote?>(null)
     val goldQuote: StateFlow<GoldSpotQuote?> = _goldQuote.asStateFlow()
 
+    private val _macroConfluence = MutableStateFlow<MacroConfluenceSnapshot?>(null)
+    val macroConfluence: StateFlow<MacroConfluenceSnapshot?> = _macroConfluence.asStateFlow()
+
     private val _syncProgress = MutableStateFlow<SyncProgress>(SyncProgress.Idle)
     val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
 
+    private val notifiedArticleIds = mutableSetOf<String>()
+
     fun observeArticle(id: String): Flow<NewsArticle?> =
         dao.observeArticleById(id).map { it?.toDomain() }
+
+    /**
+     * Lightweight polling for Spot XAUUSD, DXY, US10Y, and daily key levels.
+     * Never calls Gemini or RSS/calendar feeds so it consumes zero AI quota.
+     */
+    suspend fun refreshSpotAndConfluenceOnly(includeConfluence: Boolean = true) {
+        if (!isNetworkAvailable()) return
+        val currentSettings = settingsStore.settings.first()
+        val now = System.currentTimeMillis()
+        val cachedLevels = _macroConfluence.value?.keyLevels
+        val shouldFetchLevels = cachedLevels == null ||
+            (now - cachedLevels.updatedAtEpochMs) >= LEVELS_REFRESH_TTL_MS
+        coroutineScope {
+            val quoteDeferred = async {
+                if (NewsSourceCatalog.goldQuoteSource.id in currentSettings.disabledSourceIds) null
+                else runCatching { feedClient.fetchGoldReferenceQuote() }.getOrNull()
+            }
+            val confluenceDeferred = async {
+                if (includeConfluence) {
+                    runCatching {
+                        confluenceClient.fetchSnapshot(
+                            nowMs = now,
+                            includeKeyLevels = shouldFetchLevels,
+                            cachedKeyLevels = cachedLevels
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+            }
+            val quoteResult = quoteDeferred.await()
+            if (quoteResult?.quote != null) {
+                _goldQuote.value = quoteResult.quote
+            }
+            val confluence = confluenceDeferred.await()
+            if (confluence != null) {
+                _macroConfluence.value = confluence
+            }
+        }
+    }
+
+    /**
+     * Sniper post-news refresh: fetches only the lightweight calendar JSON + spot BBO
+     * around a HIGH-impact release window so Actual values snap in immediately with minimal data.
+     */
+    suspend fun refreshCalendarSniperOnly() {
+        if (!isNetworkAvailable()) return
+        val currentSettings = settingsStore.settings.first()
+        if (NewsSourceCatalog.calendarSource.id in currentSettings.disabledSourceIds) return
+        coroutineScope {
+            val quoteDeferred = async {
+                if (NewsSourceCatalog.goldQuoteSource.id in currentSettings.disabledSourceIds) null
+                else runCatching { feedClient.fetchGoldReferenceQuote() }.getOrNull()
+            }
+            val calDeferred = async {
+                runCatching { feedClient.fetchEconomicCalendar() }.getOrNull()
+            }
+            quoteDeferred.await()?.quote?.let { _goldQuote.value = it }
+            val calRes = calDeferred.await()
+            if (calRes != null && calRes.health.availability == SourceAvailability.ONLINE) {
+                val existingById = dao.getCalendarEventsSnapshot().associateBy { it.id }
+                val merged = calRes.events.map { ev ->
+                    val hash = calendarContextHash(ev)
+                    val prev = existingById[ev.id]
+                    if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
+                        ev.copy(
+                            aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
+                            aiConviction = prev.aiConviction,
+                            aiSummaryFr = prev.aiSummaryFr,
+                            aiScenarioFr = prev.aiScenarioFr,
+                            isAiAnalyzed = true,
+                            aiContextHash = hash
+                        )
+                    } else {
+                        ev.copy(aiContextHash = hash)
+                    }
+                }
+                dao.clearCalendarEvents()
+                dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
+                dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health)))
+            }
+        }
+    }
+
+    suspend fun syncAllAlarms(
+        macroEnabled: Boolean,
+        briefingEnabled: Boolean
+    ) {
+        val events = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+            .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
+        XauNotificationHelper.syncMacroEventAlarms(context, events, macroEnabled)
+        XauNotificationHelper.syncSessionBriefingAlarms(context, briefingEnabled)
+    }
 
     private fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -148,7 +258,7 @@ class XauRepository(
                 cachedEventsValid &&
                 (now - cachedCalHealth.lastCheckedEpochMs) < CALENDAR_CACHE_TTL_MS
 
-            val (newsResults, calendarResult, quoteResult) = coroutineScope {
+            val bundle = coroutineScope {
                 val newsDeferred = enabledNewsSources.map { src ->
                     async { feedClient.fetchNewsSource(src) }
                 }
@@ -167,18 +277,33 @@ class XauRepository(
                     if (NewsSourceCatalog.goldQuoteSource.id in disabledIds) null
                     else feedClient.fetchGoldReferenceQuote()
                 }
-                Triple(newsDeferred.awaitAll(), calDeferred.await(), quoteDeferred.await())
+                val confluenceDeferred = async {
+                    runCatching { confluenceClient.fetchSnapshot(now) }.getOrNull()
+                }
+                ParallelRefreshBundle(
+                    newsResults = newsDeferred.awaitAll(),
+                    calendarResult = calDeferred.await(),
+                    quoteResult = quoteDeferred.await(),
+                    confluence = confluenceDeferred.await()
+                )
             }
+            val typedNewsResults = bundle.newsResults
+            val typedCalendarResult = bundle.calendarResult
+            val typedQuoteResult = bundle.quoteResult
+            val typedConfluence = bundle.confluence
 
-            // Update live gold quote (never invented if null)
-            _goldQuote.value = quoteResult?.quote
+            // Update live gold quote & macro confluence (never invented if null)
+            _goldQuote.value = typedQuoteResult?.quote ?: _goldQuote.value
+            if (typedConfluence != null) {
+                _macroConfluence.value = typedConfluence
+            }
 
             // Persist transparent source health
             val allHealth = buildList {
-                addAll(newsResults.map { it.health })
+                addAll(typedNewsResults.map { it.health })
                 addAll(disabledHealth)
-                if (calendarResult != null) {
-                    add(calendarResult.health)
+                if (typedCalendarResult != null) {
+                    add(typedCalendarResult.health)
                 } else {
                     val calSrc = NewsSourceCatalog.calendarSource
                     add(
@@ -193,8 +318,8 @@ class XauRepository(
                         )
                     )
                 }
-                if (quoteResult != null) {
-                    add(quoteResult.health)
+                if (typedQuoteResult != null) {
+                    add(typedQuoteResult.health)
                 } else {
                     val qSrc = NewsSourceCatalog.goldQuoteSource
                     add(
@@ -212,9 +337,9 @@ class XauRepository(
             }
             dao.upsertSourceHealth(allHealth.map { SourceHealthEntity.fromDomain(it) })
 
-            if (calendarResult != null && calendarResult.health.availability == SourceAvailability.ONLINE) {
+            if (typedCalendarResult != null && typedCalendarResult.health.availability == SourceAvailability.ONLINE) {
                 val existingCalById = cachedCalendarSnapshot.associateBy { it.id }
-                val mergedEvents = calendarResult.events.map { ev ->
+                val mergedEvents = typedCalendarResult.events.map { ev ->
                     val hash = calendarContextHash(ev)
                     val prev = existingCalById[ev.id]
                     if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
@@ -237,7 +362,7 @@ class XauRepository(
             }
 
             // Deduplicate and merge raw articles against Room cache
-            val rawItems = newsResults
+            val rawItems = typedNewsResults
                 .flatMap { it.items }
                 .distinctBy { it.id }
                 .sortedByDescending { it.publishedAtEpochMs }
@@ -323,6 +448,16 @@ class XauRepository(
                         }
                     }
                     dao.upsertArticles(analyzedEntities)
+                    if (currentSettings.highImpactNewsAlertsEnabled) {
+                        analyzedEntities
+                            .map { it.toDomain() }
+                            .filter { it.isAnalyzed && it.impactScore >= 8 && notifiedArticleIds.add(it.id) }
+                            .sortedByDescending { it.impactScore }
+                            .take(2)
+                            .forEach { article ->
+                                XauNotificationHelper.notifyHighImpactArticle(context, article)
+                            }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -428,7 +563,9 @@ class XauRepository(
                             articles = analyzedArticles,
                             upcomingEvents = cachedEvents,
                             sourceHash = sourceHash,
-                            apiKey = effectiveApiKey
+                            apiKey = effectiveApiKey,
+                            goldQuote = _goldQuote.value,
+                            confluence = _macroConfluence.value
                         )
                         dao.upsertSessionSynthesis(SessionSynthesisEntity.fromDomain(synthesis))
                     } catch (e: CancellationException) {
@@ -439,6 +576,17 @@ class XauRepository(
                     }
                 }
             }
+
+            // Refresh scheduled macro event notifications & weekday briefings
+            XauNotificationHelper.syncMacroEventAlarms(
+                context = context,
+                events = cachedEvents,
+                enabled = currentSettings.macroAlertsEnabled
+            )
+            XauNotificationHelper.syncSessionBriefingAlarms(
+                context = context,
+                enabled = currentSettings.sessionBriefingAlertsEnabled
+            )
 
             dao.pruneOldArticles(now - ARTICLE_RETENTION_MS)
             val combinedAiError = batchError ?: synthesisError ?: calendarError

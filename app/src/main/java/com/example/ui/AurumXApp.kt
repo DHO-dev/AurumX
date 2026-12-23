@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Dashboard
@@ -23,25 +26,35 @@ import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -87,6 +100,19 @@ fun AurumXApp(
     val currentDestination = backStackEntry?.destination
     val isDetailRoute = currentDestination?.route?.startsWith("detail/") == true
     val marketColors = LocalMarketColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setAppForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     fun navigateTopLevel(route: String) {
         navController.navigate(route) {
@@ -107,78 +133,105 @@ fun AurumXApp(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (!isDetailRoute) {
-                    TopAppBar(
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
-                        title = {
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                val syncLabel = uiState.lastRefreshEpochMs?.let {
-                                    "XAUUSD • Màj ${TimeFormatters.formatClockTime(it)}"
-                                } ?: stringResource(R.string.app_subtitle_xau)
-                                Text(
-                                    text = syncLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = marketColors.goldAccent
-                                )
-                            }
-                        },
-                        actions = {
-                            if (uiState.syncProgress != SyncProgress.Idle) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 12.dp)
-                                        .size(24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(
-                                        strokeWidth = 2.dp,
-                                        color = marketColors.goldAccent,
-                                        modifier = Modifier.size(20.dp)
+                    Column {
+                        TopAppBar(
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars),
+                            title = {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(marketColors.bullish)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.app_name),
+                                            style = MaterialTheme.typography.headlineSmall.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
+                                    val syncLabel = uiState.lastRefreshEpochMs?.let {
+                                        "XAUUSD • Màj ${TimeFormatters.formatClockTime(it)} EAT"
+                                    } ?: stringResource(R.string.app_subtitle_xau)
+                                    Text(
+                                        text = syncLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = marketColors.goldAccent
                                     )
                                 }
-                            } else {
-                                IconButton(
-                                    onClick = { viewModel.refresh(forceSynthesis = false) },
-                                    modifier = Modifier.testTag("topbar_refresh_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = stringResource(R.string.action_refresh),
-                                        tint = marketColors.goldAccent
-                                    )
+                            },
+                            actions = {
+                                if (uiState.syncProgress != SyncProgress.Idle) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(end = 12.dp)
+                                            .size(24.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            color = marketColors.goldAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = { viewModel.refresh(forceSynthesis = false) },
+                                        modifier = Modifier.testTag("topbar_refresh_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = stringResource(R.string.action_refresh),
+                                            tint = marketColors.goldAccent
+                                        )
+                                    }
                                 }
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background
+                            )
                         )
-                    )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                 }
             },
             bottomBar = {
                 if (!useRail && !isDetailRoute) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        windowInsets = WindowInsets.navigationBars
-                    ) {
-                        TopDestination.entries.forEach { dest ->
-                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTopLevel(dest.route) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(dest.labelRes)) },
-                                modifier = Modifier.testTag(dest.testTag)
-                            )
+                    Column {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            TopDestination.entries.forEach { dest ->
+                                val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(dest.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = stringResource(dest.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(dest.labelRes)) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = marketColors.bullish,
+                                        selectedTextColor = marketColors.bullish,
+                                        indicatorColor = marketColors.bullishContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag(dest.testTag)
+                                )
+                            }
                         }
                     }
                 }
@@ -205,10 +258,18 @@ fun AurumXApp(
                                     )
                                 },
                                 label = { Text(stringResource(dest.labelRes)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = marketColors.bullish,
+                                    selectedTextColor = marketColors.bullish,
+                                    indicatorColor = marketColors.bullishContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
                         }
                     }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
                 NavHost(
@@ -245,7 +306,10 @@ fun AurumXApp(
                     }
 
                     composable(TopDestination.CALENDAR.route) {
-                        CalendarScreen(uiState = uiState)
+                        CalendarScreen(
+                            uiState = uiState,
+                            onRefresh = { viewModel.refresh(forceSynthesis = false) }
+                        )
                     }
 
                     composable(TopDestination.SOURCES.route) {
@@ -254,6 +318,10 @@ fun AurumXApp(
                             onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
                             onToggleDarkTheme = viewModel::setDarkTheme,
                             onSelectAutoRefreshMinutes = viewModel::setAutoRefreshMinutes,
+                            onSelectSpotPollingSeconds = viewModel::setSpotPollingSeconds,
+                            onToggleMacroAlerts = viewModel::setMacroAlertsEnabled,
+                            onToggleHighImpactNewsAlerts = viewModel::setHighImpactNewsAlertsEnabled,
+                            onToggleSessionBriefingAlerts = viewModel::setSessionBriefingAlertsEnabled,
                             onToggleSource = viewModel::toggleSourceEnabled,
                             onClearCacheAndRefresh = viewModel::clearCache
                         )
