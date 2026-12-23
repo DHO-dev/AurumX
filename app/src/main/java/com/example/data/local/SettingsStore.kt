@@ -26,7 +26,10 @@ data class UserSettings(
     val levelBreakAlertsEnabled: Boolean = false,
     val customAlertPrice: Double? = null,
     val customAlertAbove: Boolean = true,
-    val keepScreenOn: Boolean = false
+    val keepScreenOn: Boolean = false,
+    val notificationSoundUri: String = "",
+    val notificationSoundName: String = "Son par défaut",
+    val notificationChannelVersion: Int = 1
 )
 
 class SettingsStore(private val context: Context) {
@@ -44,6 +47,9 @@ class SettingsStore(private val context: Context) {
         val CUSTOM_ALERT_PRICE = doublePreferencesKey("custom_alert_price")
         val CUSTOM_ALERT_ABOVE = booleanPreferencesKey("custom_alert_above")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val NOTIFICATION_SOUND_URI = stringPreferencesKey("notification_sound_uri")
+        val NOTIFICATION_SOUND_NAME = stringPreferencesKey("notification_sound_name")
+        val NOTIFICATION_CHANNEL_VERSION = intPreferencesKey("notification_channel_version")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -60,7 +66,10 @@ class SettingsStore(private val context: Context) {
             levelBreakAlertsEnabled = prefs[Keys.LEVEL_BREAK_ALERTS] ?: false,
             customAlertPrice = prefs[Keys.CUSTOM_ALERT_PRICE]?.takeIf { it > 0.0 },
             customAlertAbove = prefs[Keys.CUSTOM_ALERT_ABOVE] ?: true,
-            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false
+            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: false,
+            notificationSoundUri = prefs[Keys.NOTIFICATION_SOUND_URI] ?: "",
+            notificationSoundName = prefs[Keys.NOTIFICATION_SOUND_NAME] ?: "Son par défaut",
+            notificationChannelVersion = prefs[Keys.NOTIFICATION_CHANNEL_VERSION] ?: 1
         )
     }
 
@@ -121,5 +130,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setKeepScreenOn(enabled: Boolean) {
         context.dataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setNotificationSound(uri: String, name: String): Int {
+        var nextVersion = 2
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.NOTIFICATION_CHANNEL_VERSION] ?: 1
+            nextVersion = current + 1
+            prefs[Keys.NOTIFICATION_SOUND_URI] = uri
+            prefs[Keys.NOTIFICATION_SOUND_NAME] = name.ifBlank { "Son par défaut" }
+            prefs[Keys.NOTIFICATION_CHANNEL_VERSION] = nextVersion
+        }
+        return nextVersion
     }
 }

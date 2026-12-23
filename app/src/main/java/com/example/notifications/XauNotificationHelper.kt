@@ -8,6 +8,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -34,11 +37,16 @@ object XauNotificationHelper {
     const val BRIEFING_LONDON = "london"
     const val BRIEFING_NY = "ny"
 
+    const val SOUND_SILENT_SENTINEL = "silent"
+
     private const val LEAD_TIME_MS = 15 * 60 * 1000L
     private const val REQ_CODE_LONDON = 9101
     private const val REQ_CODE_NY = 9102
     private const val PREFS_NAME = "xau_alert_prefs"
     private const val KEY_SCHEDULED_IDS = "scheduled_macro_req_codes"
+    private const val KEY_SOUND_URI = "notification_sound_uri"
+    private const val KEY_CHANNEL_VERSION = "notification_channel_version"
+    private const val KEY_LAST_CREATED_VERSION = "last_created_channel_version"
 
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -51,33 +59,123 @@ object XauNotificationHelper {
         }
     }
 
+    fun getStoredSoundUri(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SOUND_URI, "")
+            .orEmpty()
+    }
+
+    private fun getStoredChannelVersion(context: Context): Int {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_CHANNEL_VERSION, 1)
+    }
+
+    fun activeChannelId(context: Context, channelOrBase: String): String {
+        val base = when {
+            channelOrBase.startsWith(CHANNEL_MACRO) -> CHANNEL_MACRO
+            channelOrBase.startsWith(CHANNEL_NEWS) -> CHANNEL_NEWS
+            channelOrBase.startsWith(CHANNEL_BRIEFING) -> CHANNEL_BRIEFING
+            else -> CHANNEL_MACRO
+        }
+        val version = getStoredChannelVersion(context)
+        return if (version <= 1) base else "${base}_v$version"
+    }
+
+    private fun channelIdForVersion(base: String, version: Int): String {
+        return if (version <= 1) base else "${base}_v$version"
+    }
+
+    fun applySoundConfig(context: Context, soundUri: String, channelVersion: Int) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val previousVersion = prefs.getInt(KEY_LAST_CREATED_VERSION, 0)
+        prefs.edit()
+            .putString(KEY_SOUND_URI, soundUri)
+            .putInt(KEY_CHANNEL_VERSION, channelVersion.coerceAtLeast(1))
+            .apply()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && previousVersion != channelVersion) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null) {
+                val bases = listOf(CHANNEL_MACRO, CHANNEL_NEWS, CHANNEL_BRIEFING)
+                if (previousVersion >= 1) {
+                    bases.forEach { base ->
+                        runCatching { nm.deleteNotificationChannel(channelIdForVersion(base, previousVersion)) }
+                    }
+                }
+                if (channelVersion > 1) {
+                    bases.forEach { base ->
+                        runCatching { nm.deleteNotificationChannel(base) }
+                    }
+                }
+            }
+        }
+        ensureChannels(context)
+    }
+
+    fun resolveRingtoneTitle(context: Context, uri: Uri?): String {
+        if (uri == null) return "Silencieux"
+        val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        if (uri == defaultUri) return "Son par défaut"
+        return runCatching {
+            RingtoneManager.getRingtone(context, uri)?.getTitle(context)?.takeIf { it.isNotBlank() }
+        }.getOrNull() ?: "Son personnalisé"
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val version = prefs.getInt(KEY_CHANNEL_VERSION, 1).coerceAtLeast(1)
+        val soundUriRaw = prefs.getString(KEY_SOUND_URI, "").orEmpty()
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val resolvedSoundUri: Uri? = when {
+            soundUriRaw == SOUND_SILENT_SENTINEL -> null
+            soundUriRaw.isNotBlank() -> runCatching { Uri.parse(soundUriRaw) }.getOrNull()
+            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        }
 
         val macroChannel = NotificationChannel(
-            CHANNEL_MACRO,
-            "Alertes annonces majeures XAUUSD",
+            channelIdForVersion(CHANNEL_MACRO, version),
+            "Alertes annonces & niveaux XAUUSD",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Rappels 15 min avant NFP, CPI, PCE, FOMC et décisions de taux."
+            description = "Rappels 15 min avant NFP, CPI, PCE, FOMC et alertes de cassure/prix cible."
+            setSound(resolvedSoundUri, if (resolvedSoundUri != null) audioAttrs else null)
         }
         val newsChannel = NotificationChannel(
-            CHANNEL_NEWS,
+            channelIdForVersion(CHANNEL_NEWS, version),
             "Dépêches fort impact (≥ 8/10)",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Alertes instantanées lorsqu'une actualité majeure XAUUSD est analysée."
+            setSound(resolvedSoundUri, if (resolvedSoundUri != null) audioAttrs else null)
         }
         val briefingChannel = NotificationChannel(
-            CHANNEL_BRIEFING,
+            channelIdForVersion(CHANNEL_BRIEFING, version),
             "Briefings Londres & New York",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "Rappels d'ouverture de session avant Londres (10h45 EAT) et New York (15h45 EAT)."
+            setSound(resolvedSoundUri, if (resolvedSoundUri != null) audioAttrs else null)
         }
 
         nm.createNotificationChannels(listOf(macroChannel, newsChannel, briefingChannel))
+        prefs.edit().putInt(KEY_LAST_CREATED_VERSION, version).apply()
+    }
+
+    fun showTestNotification(context: Context) {
+        showNotification(
+            context = context,
+            channelId = CHANNEL_MACRO,
+            notificationId = 6999,
+            title = "Test son XauCore",
+            body = "Aperçu du son choisi pour vos alertes de trading XAUUSD."
+        )
     }
 
     fun showNotification(
@@ -89,6 +187,8 @@ object XauNotificationHelper {
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
+        val resolvedChannelId = activeChannelId(context, channelId)
+        val isBriefing = resolvedChannelId.startsWith(CHANNEL_BRIEFING)
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -100,20 +200,29 @@ object XauNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, channelId)
+        val builder = NotificationCompat.Builder(context, resolvedChannelId)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(
-                if (channelId == CHANNEL_BRIEFING) NotificationCompat.PRIORITY_DEFAULT
+                if (isBriefing) NotificationCompat.PRIORITY_DEFAULT
                 else NotificationCompat.PRIORITY_HIGH
             )
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
-            .build()
 
-        NotificationManagerCompat.from(context).notify(notificationId, notification)
+        // Legacy API < 26 sound support (API 26+ reads sound from the versioned channel)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            val soundUriRaw = getStoredSoundUri(context)
+            when {
+                soundUriRaw == SOUND_SILENT_SENTINEL -> builder.setSilent(true)
+                soundUriRaw.isNotBlank() -> runCatching { builder.setSound(Uri.parse(soundUriRaw)) }
+                else -> builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            }
+        }
+
+        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
     }
 
     fun notifyHighImpactArticle(context: Context, article: NewsArticle) {

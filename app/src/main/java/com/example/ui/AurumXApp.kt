@@ -325,6 +325,7 @@ fun AurumXApp(
                             onToggleSessionBriefingAlerts = viewModel::setSessionBriefingAlertsEnabled,
                             onToggleLevelBreakAlerts = viewModel::setLevelBreakAlertsEnabled,
                             onSaveCustomPriceAlert = viewModel::setCustomPriceAlert,
+                            onSetNotificationSound = viewModel::setNotificationSound,
                             onResetDataUsage = viewModel::resetDataUsage,
                             onToggleSource = viewModel::toggleSourceEnabled,
                             onClearCacheAndRefresh = viewModel::clearCache

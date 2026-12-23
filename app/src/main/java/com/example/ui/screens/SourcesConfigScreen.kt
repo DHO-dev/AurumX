@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -27,7 +32,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -89,6 +97,7 @@ fun SourcesConfigScreen(
     onToggleSessionBriefingAlerts: (Boolean) -> Unit,
     onToggleLevelBreakAlerts: (Boolean) -> Unit,
     onSaveCustomPriceAlert: (Double?, Boolean) -> Unit,
+    onSetNotificationSound: (String, String) -> Unit,
     onResetDataUsage: () -> Unit,
     onToggleSource: (String, Boolean) -> Unit,
     onClearCacheAndRefresh: () -> Unit,
@@ -109,6 +118,7 @@ fun SourcesConfigScreen(
     }
     var draftAlertAbove by rememberSaveable { mutableStateOf(uiState.settings.customAlertAbove) }
     var alertFeedback by remember { mutableStateOf<String?>(null) }
+    var soundFeedback by remember { mutableStateOf<String?>(null) }
     var hasNotifPermission by remember {
         mutableStateOf(XauNotificationHelper.hasNotificationPermission(context))
     }
@@ -122,6 +132,71 @@ fun SourcesConfigScreen(
             pendingPermissionAction?.invoke()
         }
         pendingPermissionAction = null
+    }
+
+    fun openAndroidNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+            }
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            when {
+                pickedUri == null -> {
+                    onSetNotificationSound(XauNotificationHelper.SOUND_SILENT_SENTINEL, "Silencieux")
+                    soundFeedback = "Alertes réglées sur Silencieux."
+                }
+                pickedUri == defaultUri -> {
+                    onSetNotificationSound("", "Son par défaut")
+                    soundFeedback = "Son par défaut Android rétabli."
+                }
+                else -> {
+                    val title = XauNotificationHelper.resolveRingtoneTitle(context, pickedUri)
+                    onSetNotificationSound(pickedUri.toString(), title)
+                    soundFeedback = "Son enregistré : $title (appuyez sur Tester)"
+                }
+            }
+        }
+    }
+
+    fun openSoundPicker() {
+        val currentRaw = uiState.settings.notificationSoundUri
+        val existingUri: Uri? = when {
+            currentRaw == XauNotificationHelper.SOUND_SILENT_SENTINEL -> null
+            currentRaw.isNotBlank() -> runCatching { Uri.parse(currentRaw) }.getOrNull()
+            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        }
+        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "Son des alertes XauCore")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(
+                RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI,
+                RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            )
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+        }
+        runCatching { ringtonePickerLauncher.launch(intent) }
+            .onFailure { openAndroidNotificationSettings() }
     }
 
     fun requestThenRun(action: () -> Unit) {
@@ -516,7 +591,12 @@ fun SourcesConfigScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
                                 text = DataUsageTracker.formatBytesFr(uiState.todayDataBytes),
                                 style = MaterialTheme.typography.headlineSmall.copy(
@@ -789,6 +869,116 @@ fun SourcesConfigScreen(
                             }
                         }
                         alertFeedback?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.goldAccent
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MusicNote,
+                                contentDescription = null,
+                                tint = marketColors.goldAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Son des notifications",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+
+                        Text(
+                            text = "Son actuel : ${uiState.settings.notificationSoundName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { openSoundPicker() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = marketColors.goldAccent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.testTag("pick_notification_sound_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "  Choisir le son",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    requestThenRun {
+                                        XauNotificationHelper.showTestNotification(context)
+                                        soundFeedback = "Notification de test envoyée."
+                                    }
+                                },
+                                modifier = Modifier.testTag("test_notification_sound_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = " Tester",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            if (uiState.settings.notificationSoundUri.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSetNotificationSound("", "Son par défaut")
+                                        soundFeedback = "Son par défaut Android rétabli."
+                                    },
+                                    modifier = Modifier.testTag("reset_notification_sound_button")
+                                ) {
+                                    Text(
+                                        text = "Par défaut",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { openAndroidNotificationSettings() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("open_system_notification_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "  Paramètres système Android (vibreur / écran verrouillé)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+
+                        soundFeedback?.let { msg ->
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.labelSmall,

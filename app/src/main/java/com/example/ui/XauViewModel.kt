@@ -23,6 +23,7 @@ import com.example.model.NewsArticle
 import com.example.model.SessionSynthesis
 import com.example.model.SourceHealth
 import com.example.model.TradingSessionHelper
+import com.example.notifications.XauNotificationHelper
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -156,6 +158,14 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        viewModelScope.launch {
+            val saved = repository.settings.first()
+            XauNotificationHelper.applySoundConfig(
+                context = getApplication(),
+                soundUri = saved.notificationSoundUri,
+                channelVersion = saved.notificationChannelVersion
+            )
+        }
         refresh(forceSynthesis = false)
         observeAutoRefreshSettings()
         observeSpotPollingSettings()
@@ -340,6 +350,21 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setKeepScreenOn(enabled: Boolean) {
         viewModelScope.launch { repository.settingsStore.setKeepScreenOn(enabled) }
+    }
+
+    fun setNotificationSound(uri: String, name: String) {
+        viewModelScope.launch {
+            val newVersion = repository.settingsStore.setNotificationSound(uri, name)
+            XauNotificationHelper.applySoundConfig(
+                context = getApplication(),
+                soundUri = uri,
+                channelVersion = newVersion
+            )
+            repository.syncAllAlarms(
+                macroEnabled = uiState.value.settings.macroAlertsEnabled,
+                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled
+            )
+        }
     }
 
     fun resetDataUsage() {
