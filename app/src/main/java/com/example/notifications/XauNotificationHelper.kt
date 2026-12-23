@@ -38,6 +38,7 @@ object XauNotificationHelper {
     const val BRIEFING_NY = "ny"
 
     const val SOUND_SILENT_SENTINEL = "silent"
+    const val SOUND_FILE_PREFIX = "file:"
 
     private const val LEAD_TIME_MS = 15 * 60 * 1000L
     private const val REQ_CODE_LONDON = 9101
@@ -116,9 +117,7 @@ object XauNotificationHelper {
         if (uri == null) return "Silencieux"
         val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         if (uri == defaultUri) return "Son par défaut"
-        return runCatching {
-            RingtoneManager.getRingtone(context, uri)?.getTitle(context)?.takeIf { it.isNotBlank() }
-        }.getOrNull() ?: "Son personnalisé"
+        return XauCustomSoundPlayer.resolveDisplayName(context, uri)
     }
 
     fun ensureChannels(context: Context) {
@@ -133,8 +132,11 @@ object XauNotificationHelper {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
+        // For copied local music files ("file:..."), mute the channel so Android/Xiaomi
+        // never plays the default beep; XauCustomSoundPlayer plays the exact audio directly.
         val resolvedSoundUri: Uri? = when {
             soundUriRaw == SOUND_SILENT_SENTINEL -> null
+            soundUriRaw.startsWith(SOUND_FILE_PREFIX) -> null
             soundUriRaw.isNotBlank() -> runCatching { Uri.parse(soundUriRaw) }.getOrNull()
             else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         }
@@ -212,17 +214,24 @@ object XauNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPendingIntent)
 
+        val soundUriRaw = getStoredSoundUri(context)
+
         // Legacy API < 26 sound support (API 26+ reads sound from the versioned channel)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            val soundUriRaw = getStoredSoundUri(context)
             when {
                 soundUriRaw == SOUND_SILENT_SENTINEL -> builder.setSilent(true)
+                soundUriRaw.startsWith(SOUND_FILE_PREFIX) -> builder.setSilent(true)
                 soundUriRaw.isNotBlank() -> runCatching { builder.setSound(Uri.parse(soundUriRaw)) }
                 else -> builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             }
         }
 
         NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+
+        if (soundUriRaw.startsWith(SOUND_FILE_PREFIX)) {
+            val filePath = soundUriRaw.removePrefix(SOUND_FILE_PREFIX)
+            XauCustomSoundPlayer.play(context, filePath)
+        }
     }
 
     fun notifyHighImpactArticle(context: Context, article: NewsArticle) {

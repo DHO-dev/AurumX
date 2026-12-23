@@ -31,12 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DataUsage
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -57,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,12 +74,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.DataUsageTracker
 import com.example.model.NewsSourceCatalog
 import com.example.model.SourceAvailability
+import com.example.notifications.XauCustomSoundPlayer
 import com.example.notifications.XauNotificationHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.AurumUiState
 import com.example.ui.components.TimeFormatters
 import com.example.ui.theme.LocalMarketColors
@@ -107,6 +115,7 @@ fun SourcesConfigScreen(
     val healthById = uiState.sourceHealth.associateBy { it.sourceId }
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     var draftApiKey by rememberSaveable { mutableStateOf(uiState.settings.geminiApiKey) }
     var showApiKey by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +156,53 @@ fun SourcesConfigScreen(
         runCatching { context.startActivity(intent) }
     }
 
+    fun savePickedAudioUri(pickedUri: Uri?) {
+        val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        when {
+            pickedUri == null -> {
+                XauCustomSoundPlayer.clearCopiedSound(context)
+                onSetNotificationSound(XauNotificationHelper.SOUND_SILENT_SENTINEL, "Silencieux")
+                soundFeedback = "Alertes réglées sur Silencieux."
+            }
+            pickedUri == defaultUri -> {
+                XauCustomSoundPlayer.clearCopiedSound(context)
+                onSetNotificationSound("", "Son par défaut")
+                soundFeedback = "Son par défaut Android rétabli."
+            }
+            XauCustomSoundPlayer.isExternalContentUri(pickedUri) -> {
+                soundFeedback = "Importation de la musique en cours..."
+                coroutineScope.launch {
+                    val copied = withContext(Dispatchers.IO) {
+                        XauCustomSoundPlayer.copyPickedAudioToInternalStorage(context, pickedUri)
+                    }
+                    if (copied != null) {
+                        onSetNotificationSound(
+                            "${XauNotificationHelper.SOUND_FILE_PREFIX}${copied.absolutePath}",
+                            copied.displayName
+                        )
+                        soundFeedback = "Musique enregistrée : ${copied.displayName} (appuyez sur Tester)"
+                    } else {
+                        soundFeedback = "Impossible de lire ce fichier audio. Essayez un autre MP3/WAV."
+                    }
+                }
+            }
+            else -> {
+                XauCustomSoundPlayer.clearCopiedSound(context)
+                val title = XauNotificationHelper.resolveRingtoneTitle(context, pickedUri)
+                onSetNotificationSound(pickedUri.toString(), title)
+                soundFeedback = "Son enregistré : $title (appuyez sur Tester)"
+            }
+        }
+    }
+
+    val audioFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { pickedUri ->
+        if (pickedUri != null) {
+            savePickedAudioUri(pickedUri)
+        }
+    }
+
     val ringtonePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -158,22 +214,7 @@ fun SourcesConfigScreen(
                 @Suppress("DEPRECATION")
                 data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
             }
-            val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            when {
-                pickedUri == null -> {
-                    onSetNotificationSound(XauNotificationHelper.SOUND_SILENT_SENTINEL, "Silencieux")
-                    soundFeedback = "Alertes réglées sur Silencieux."
-                }
-                pickedUri == defaultUri -> {
-                    onSetNotificationSound("", "Son par défaut")
-                    soundFeedback = "Son par défaut Android rétabli."
-                }
-                else -> {
-                    val title = XauNotificationHelper.resolveRingtoneTitle(context, pickedUri)
-                    onSetNotificationSound(pickedUri.toString(), title)
-                    soundFeedback = "Son enregistré : $title (appuyez sur Tester)"
-                }
-            }
+            savePickedAudioUri(pickedUri)
         }
     }
 
@@ -181,6 +222,7 @@ fun SourcesConfigScreen(
         val currentRaw = uiState.settings.notificationSoundUri
         val existingUri: Uri? = when {
             currentRaw == XauNotificationHelper.SOUND_SILENT_SENTINEL -> null
+            currentRaw.startsWith(XauNotificationHelper.SOUND_FILE_PREFIX) -> null
             currentRaw.isNotBlank() -> runCatching { Uri.parse(currentRaw) }.getOrNull()
             else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         }
@@ -896,6 +938,9 @@ fun SourcesConfigScreen(
                             )
                         }
 
+                        val isCustomFile = uiState.settings.notificationSoundUri.startsWith(
+                            XauNotificationHelper.SOUND_FILE_PREFIX
+                        )
                         Text(
                             text = "Son actuel : ${uiState.settings.notificationSoundName}",
                             style = MaterialTheme.typography.bodySmall,
@@ -907,11 +952,29 @@ fun SourcesConfigScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { openSoundPicker() },
+                                onClick = {
+                                    runCatching { audioFilePickerLauncher.launch(arrayOf("audio/*")) }
+                                        .onFailure { openSoundPicker() }
+                                },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = marketColors.goldAccent,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
+                                modifier = Modifier.testTag("pick_audio_file_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AudioFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "  Musique (MP3)",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { openSoundPicker() },
                                 modifier = Modifier.testTag("pick_notification_sound_button")
                             ) {
                                 Icon(
@@ -920,7 +983,7 @@ fun SourcesConfigScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "  Choisir le son",
+                                    text = "  Sonneries",
                                     style = MaterialTheme.typography.labelMedium
                                 )
                             }
@@ -929,7 +992,11 @@ fun SourcesConfigScreen(
                                 onClick = {
                                     requestThenRun {
                                         XauNotificationHelper.showTestNotification(context)
-                                        soundFeedback = "Notification de test envoyée."
+                                        soundFeedback = if (isCustomFile) {
+                                            "Lecture du test (arrêt auto après 12 s)."
+                                        } else {
+                                            "Notification de test envoyée."
+                                        }
                                     }
                                 },
                                 modifier = Modifier.testTag("test_notification_sound_button")
@@ -945,9 +1012,30 @@ fun SourcesConfigScreen(
                                 )
                             }
 
+                            if (isCustomFile) {
+                                OutlinedButton(
+                                    onClick = {
+                                        XauCustomSoundPlayer.stop()
+                                        soundFeedback = "Lecture arrêtée."
+                                    },
+                                    modifier = Modifier.testTag("stop_notification_sound_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Stop,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = " Stop",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+
                             if (uiState.settings.notificationSoundUri.isNotBlank()) {
                                 OutlinedButton(
                                     onClick = {
+                                        XauCustomSoundPlayer.clearCopiedSound(context)
                                         onSetNotificationSound("", "Son par défaut")
                                         soundFeedback = "Son par défaut Android rétabli."
                                     },
@@ -973,8 +1061,9 @@ fun SourcesConfigScreen(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "  Paramètres système Android (vibreur / écran verrouillé)",
-                                style = MaterialTheme.typography.labelSmall
+                                text = "  Réglages système (vibreur / écran verrouillé)",
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center
                             )
                         }
 
