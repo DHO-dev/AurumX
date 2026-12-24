@@ -308,7 +308,7 @@ fun AurumXApp(
                     composable(TopDestination.CALENDAR.route) {
                         CalendarScreen(
                             uiState = uiState,
-                            onRefresh = { viewModel.refresh(forceSynthesis = false) }
+                            onRefresh = viewModel::refreshCalendarOnly
                         )
                     }
 

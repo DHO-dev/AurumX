@@ -8,13 +8,13 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,8 +25,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,26 +42,143 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
+import com.example.model.MacroSurpriseEvaluator
+import com.example.model.SourceAvailability
+import com.example.model.SourceHealth
 import com.example.model.TradingSessionHelper
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.MonoFontFamily
 import java.util.Locale
 
-private val COL_TIME_WIDTH = 46.dp
-private val COL_ACTUAL_WIDTH = 48.dp
+private val COL_TIME_WIDTH = 44.dp
+private val COL_ACTUAL_WIDTH = 54.dp
 private val COL_PREV_WIDTH = 46.dp
-private val COL_FCST_WIDTH = 46.dp
+private val COL_FCST_WIDTH = 44.dp
 
-private const val LIVE_WINDOW_AFTER_MS = 5 * 60 * 1000L
+private const val LIVE_WINDOW_AFTER_MS = 20 * 60 * 1000L
 private const val IMMINENT_WINDOW_MS = 15 * 60 * 1000L
+
+@Composable
+fun CalendarLiveSourceStrip(
+    health: SourceHealth?,
+    isSniperActive: Boolean,
+    isRefreshing: Boolean,
+    onRefreshClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val isOnline = health?.availability == SourceAvailability.ONLINE
+    val statusColor = when {
+        isSniperActive -> marketColors.bearish
+        isOnline -> marketColors.bullish
+        health == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        else -> marketColors.bearish
+    }
+    val pulseTransition = rememberInfiniteTransition(label = "sourceLivePulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+        label = "sourcePulseAlpha"
+    )
+    val providerText = when {
+        health?.errorMessage?.startsWith("Flux live :") == true ->
+            health.errorMessage.removePrefix("Flux live :").trim()
+        health?.errorMessage?.startsWith("Secours") == true -> health.errorMessage
+        health?.domain?.contains("biquote", ignoreCase = true) == true -> "BiQuote"
+        health?.domain?.contains("faireconomy", ignoreCase = true) == true -> "ForexFactory"
+        isOnline -> "Trading Economics"
+        else -> "Hors ligne"
+    }
+    val lastSyncLabel = health?.lastCheckedEpochMs?.takeIf { it > 0L }?.let {
+        "${TimeFormatters.formatClockTimeWithSeconds(it)} EAT"
+    } ?: "—"
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, statusColor.copy(alpha = if (isSniperActive) 0.55f else 0.28f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .alpha(if (isSniperActive || isRefreshing) pulseAlpha else 1f)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Text(
+                        text = if (isSniperActive) "SNIPER ACTIF • $providerText" else providerText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = statusColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (isSniperActive) {
+                        "Vérification automatique toutes les 10–20s jusqu'à publication"
+                    } else {
+                        "Màj calendrier : $lastSyncLabel • Actuel / Prév. / Préc. temps réel"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = onRefreshClick,
+                enabled = !isRefreshing,
+                modifier = Modifier.testTag("calendar_quick_refresh_button")
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = marketColors.bullish
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Actualiser les chiffres du calendrier",
+                        tint = marketColors.bullish,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun NextCatalystLiveBanner(
@@ -70,10 +191,13 @@ fun NextCatalystLiveBanner(
     val isLiveNow = deltaMs in -LIVE_WINDOW_AFTER_MS..0L && event.actual.isBlank()
     val isImminent = deltaMs in 1L..IMMINENT_WINDOW_MS
     val isPublished = event.actual.isNotBlank()
+    val surprise = MacroSurpriseEvaluator.assess(event)
 
     val accent = when {
         isLiveNow || isImminent -> marketColors.bearish
-        isPublished -> marketColors.bullish
+        isPublished && surprise?.biasForXau == DirectionalBias.HAUSSIER -> marketColors.bullish
+        isPublished && surprise?.biasForXau == DirectionalBias.BAISSIER -> marketColors.bearish
+        isPublished -> marketColors.goldAccent
         event.impact == EventImpact.HIGH -> marketColors.bearish
         else -> marketColors.bullish
     }
@@ -88,7 +212,7 @@ fun NextCatalystLiveBanner(
     val cardBrush = if (marketColors.isDark) {
         Brush.horizontalGradient(
             colors = listOf(
-                accent.copy(alpha = if (isLiveNow || isImminent) 0.20f else 0.10f),
+                accent.copy(alpha = if (isLiveNow || isImminent) 0.22f else 0.10f),
                 MaterialTheme.colorScheme.surface
             )
         )
@@ -106,7 +230,7 @@ fun NextCatalystLiveBanner(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             width = 1.dp,
-            color = accent.copy(alpha = if (isLiveNow || isImminent) 0.72f else 0.42f)
+            color = accent.copy(alpha = if (isLiveNow || isImminent) 0.78f else 0.45f)
         )
     ) {
         Column(
@@ -138,8 +262,8 @@ fun NextCatalystLiveBanner(
                         )
                         Text(
                             text = when {
-                                isLiveNow -> "PUBLICATION EN DIRECT"
-                                isPublished -> "DERNIER CATALYSEUR PUBLIÉ"
+                                isLiveNow -> "PUBLICATION EN DIRECT • SNIPER"
+                                isPublished -> "DERNIER RÉSULTAT PUBLIÉ"
                                 else -> "PROCHAIN CATALYSEUR LIVE"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -156,9 +280,17 @@ fun NextCatalystLiveBanner(
                     ) {
                         CountryBadge(code = event.country)
                         ImpactBars(impact = event.impact)
+                        if (event.period.isNotBlank()) {
+                            Text(
+                                text = event.period,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                         Text(
-                            text = "${TimeFormatters.formatClockTimeEat(event.scheduledAtEpochMs)} • ${TimeFormatters.formatMadagascarDateShort(event.scheduledAtEpochMs)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "• ${TimeFormatters.formatClockTimeEat(event.scheduledAtEpochMs)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -174,7 +306,7 @@ fun NextCatalystLiveBanner(
                     )
                 }
 
-                // Live countdown digital readout box
+                // Live countdown / verdict box
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = accent.copy(alpha = if (marketColors.isDark) 0.16f else 0.12f),
@@ -186,7 +318,8 @@ fun NextCatalystLiveBanner(
                     ) {
                         Text(
                             text = when {
-                                isLiveNow -> "LIVE"
+                                isLiveNow -> "SNIPER"
+                                isPublished && surprise != null -> "VERDICT"
                                 isPublished -> "STATUT"
                                 else -> "DANS"
                             },
@@ -200,16 +333,17 @@ fun NextCatalystLiveBanner(
                         Text(
                             text = when {
                                 isLiveNow -> "EN COURS"
+                                isPublished && surprise != null -> surprise.biasForXau.shortFr
                                 isPublished -> "PUBLIÉ"
                                 else -> TradingSessionHelper.formatCountdownWithSeconds(deltaMs.coerceAtLeast(0L))
                             },
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontFamily = MonoFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontFeatureSettings = "tnum"
                             ),
-                            color = if (isLiveNow || isImminent) accent else MaterialTheme.colorScheme.onSurface,
+                            color = if (isLiveNow || isImminent || isPublished) accent else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }
@@ -230,13 +364,16 @@ fun NextCatalystLiveBanner(
                     neutral = MaterialTheme.colorScheme.onSurface
                 )
                 HeroMetricCell(
-                    label = "ACTUEL",
-                    value = event.actual.ifBlank { "—" },
-                    valueColor = if (event.actual.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else actualColor,
+                    label = if (surprise != null) "ACTUEL (${surprise.deltaText})" else "ACTUEL",
+                    value = event.actual.ifBlank { if (isLiveNow) "Live..." else "—" },
+                    valueColor = if (event.actual.isBlank()) {
+                        if (isLiveNow) marketColors.bearish else MaterialTheme.colorScheme.onSurfaceVariant
+                    } else actualColor,
+                    accentBorder = if (event.actual.isNotBlank()) actualColor.copy(alpha = 0.55f) else null,
                     modifier = Modifier.weight(1f)
                 )
                 HeroMetricCell(
-                    label = "PRÉCÉDENT",
+                    label = if (event.revisedPrevious.isNotBlank()) "PRÉC. (RÉV. ${event.revisedPrevious})" else "PRÉCÉDENT",
                     value = event.previous.ifBlank { "—" },
                     valueColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -248,6 +385,16 @@ fun NextCatalystLiveBanner(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            if (event.source.isNotBlank()) {
+                Text(
+                    text = "Source officielle : ${event.source}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -257,34 +404,39 @@ private fun HeroMetricCell(
     label: String,
     value: String,
     valueColor: Color,
+    accentBorder: Color? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        color = if (accentBorder != null) valueColor.copy(alpha = 0.10f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, accentBorder ?: MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 8.5.sp,
-                    letterSpacing = 0.6.sp
+                    fontSize = 8.sp,
+                    letterSpacing = 0.4.sp
                 ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontFamily = MonoFontFamily,
                     fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
                     fontFeatureSettings = "tnum"
                 ),
                 color = valueColor,
@@ -305,7 +457,7 @@ fun CalendarDayTableHeader(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f))
     ) {
         Row(
             modifier = Modifier
@@ -355,7 +507,7 @@ fun CalendarDayTableHeader(
                 text = "ACT.",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.End,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.width(COL_ACTUAL_WIDTH)
             )
             Spacer(Modifier.width(2.dp))
@@ -388,18 +540,13 @@ fun TradingEconomicsEventRow(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val uriHandler = LocalUriHandler.current
     val deltaMs = event.scheduledAtEpochMs - nowMs
     val isLiveNow = deltaMs in -LIVE_WINDOW_AFTER_MS..0L && event.actual.isBlank()
     val isImminent = deltaMs in 1L..IMMINENT_WINDOW_MS
     val isUpcoming = deltaMs > 0L
     val isPublished = event.actual.isNotBlank()
-
-    val statusColor = when {
-        isLiveNow || isImminent -> marketColors.bearish
-        isPublished -> marketColors.bullish
-        isUpcoming && deltaMs <= 6 * 3_600_000L -> marketColors.bullish
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val surprise = MacroSurpriseEvaluator.assess(event)
 
     val actualColor = evaluateActualColorForXau(
         actual = event.actual,
@@ -410,10 +557,19 @@ fun TradingEconomicsEventRow(
         neutral = MaterialTheme.colorScheme.onSurface
     )
 
+    val statusColor = when {
+        isLiveNow || isImminent -> marketColors.bearish
+        isPublished && surprise?.biasForXau == DirectionalBias.HAUSSIER -> marketColors.bullish
+        isPublished && surprise?.biasForXau == DirectionalBias.BAISSIER -> marketColors.bearish
+        isPublished -> marketColors.goldAccent
+        isUpcoming && deltaMs <= 6 * 3_600_000L -> marketColors.bullish
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     val rowBg = when {
-        isLiveNow -> marketColors.bearishContainer.copy(alpha = 0.35f)
-        isImminent -> marketColors.bearishContainer.copy(alpha = 0.18f)
-        isExpanded -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        isLiveNow -> marketColors.bearishContainer.copy(alpha = 0.32f)
+        isImminent -> marketColors.bearishContainer.copy(alpha = 0.16f)
+        isExpanded -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
 
@@ -447,12 +603,12 @@ fun TradingEconomicsEventRow(
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     ImpactBars(impact = event.impact)
                     Text(
                         text = "EAT",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -460,21 +616,30 @@ fun TradingEconomicsEventRow(
 
             Spacer(Modifier.width(6.dp))
 
-            // Event Title + Country + Live Countdown Pill
+            // Event Title + Country + Period + Live Status / Verdict
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(2.5.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     CountryBadge(code = event.country)
+                    if (event.period.isNotBlank()) {
+                        Text(
+                            text = event.period,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (event.isAiAnalyzed && event.aiBias != null) {
                         val bColor = when (event.aiBias) {
-                            com.example.model.DirectionalBias.HAUSSIER -> marketColors.bullish
-                            com.example.model.DirectionalBias.BAISSIER -> marketColors.bearish
-                            com.example.model.DirectionalBias.NEUTRE -> marketColors.neutral
+                            DirectionalBias.HAUSSIER -> marketColors.bullish
+                            DirectionalBias.BAISSIER -> marketColors.bearish
+                            DirectionalBias.NEUTRE -> marketColors.neutral
                         }
                         Box(
                             modifier = Modifier
@@ -502,14 +667,15 @@ fun TradingEconomicsEventRow(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                val countdownText = when {
-                    isLiveNow -> "EN DIRECT"
+                val statusText = when {
+                    isLiveNow -> "EN DIRECT • ATTENTE CHIFFRE"
                     isUpcoming && deltaMs <= 24 * 3_600_000L ->
                         "dans ${TradingSessionHelper.formatCountdownWithSeconds(deltaMs)}"
                     isUpcoming ->
                         "dans ${TradingSessionHelper.formatCountdown(deltaMs)}"
+                    isPublished && surprise != null -> surprise.verdictShortFr
                     isPublished -> "Publié"
-                    else -> "Terminé"
+                    else -> "Chiffre en attente"
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -524,9 +690,9 @@ fun TradingEconomicsEventRow(
                         )
                     }
                     Text(
-                        text = countdownText,
+                        text = statusText,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             fontWeight = if (isLiveNow || isImminent || isPublished) FontWeight.Bold else FontWeight.Medium,
                             fontFeatureSettings = "tnum"
                         ),
@@ -539,38 +705,70 @@ fun TradingEconomicsEventRow(
 
             Spacer(Modifier.width(4.dp))
 
-            // Actuel
-            Text(
-                text = event.actual.ifBlank { "—" },
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MonoFontFamily,
-                    fontWeight = if (event.actual.isNotBlank()) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = 10.sp,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = if (event.actual.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else actualColor,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(COL_ACTUAL_WIDTH)
-            )
+            // Actuel pill badge (highlighted green/red when published vs forecast)
+            Box(
+                modifier = Modifier
+                    .width(COL_ACTUAL_WIDTH)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(
+                        when {
+                            event.actual.isBlank() -> Color.Transparent
+                            surprise?.biasForXau == DirectionalBias.HAUSSIER -> marketColors.bullishContainer.copy(alpha = 0.85f)
+                            surprise?.biasForXau == DirectionalBias.BAISSIER -> marketColors.bearishContainer.copy(alpha = 0.85f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    )
+                    .padding(horizontal = 3.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = event.actual.ifBlank { if (isLiveNow) "LIVE" else "—" },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = if (event.actual.isNotBlank() || isLiveNow) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 9.8.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = when {
+                        event.actual.isNotBlank() -> actualColor
+                        isLiveNow -> marketColors.bearish
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    },
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Spacer(Modifier.width(2.dp))
 
-            // Précédent
-            Text(
-                text = event.previous.ifBlank { "—" },
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = MonoFontFamily,
-                    fontSize = 9.5.sp,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(COL_PREV_WIDTH)
-            )
+            // Précédent (amber star dot when revised)
+            Row(
+                modifier = Modifier.width(COL_PREV_WIDTH),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (event.revisedPrevious.isNotBlank()) {
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                        color = marketColors.warning
+                    )
+                    Spacer(Modifier.width(1.dp))
+                }
+                Text(
+                    text = event.previous.ifBlank { "—" },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = MonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Spacer(Modifier.width(2.dp))
 
@@ -603,15 +801,17 @@ fun TradingEconomicsEventRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     HeroMetricCell(
-                        label = "ACTUEL",
+                        label = if (surprise != null) "ACTUEL (${surprise.deltaText})" else "ACTUEL",
                         value = event.actual.ifBlank { "En attente" },
                         valueColor = if (event.actual.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else actualColor,
+                        accentBorder = if (event.actual.isNotBlank()) actualColor.copy(alpha = 0.5f) else null,
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricCell(
-                        label = "PRÉCÉDENT",
+                        label = if (event.revisedPrevious.isNotBlank()) "PRÉC. (RÉV. ${event.revisedPrevious})" else "PRÉCÉDENT",
                         value = event.previous.ifBlank { "N/D" },
                         valueColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        accentBorder = if (event.revisedPrevious.isNotBlank()) marketColors.warning.copy(alpha = 0.45f) else null,
                         modifier = Modifier.weight(1f)
                     )
                     HeroMetricCell(
@@ -620,6 +820,131 @@ fun TradingEconomicsEventRow(
                         valueColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Instant quantitative verdict strip
+                if (surprise != null) {
+                    val vColor = when (surprise.biasForXau) {
+                        DirectionalBias.HAUSSIER -> marketColors.bullish
+                        DirectionalBias.BAISSIER -> marketColors.bearish
+                        DirectionalBias.NEUTRE -> marketColors.goldAccent
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = vColor.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, vColor.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "SURPRISE MACRO : ${surprise.verdictShortFr}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                color = vColor
+                            )
+                            Text(
+                                text = surprise.explanationFr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                // Trading Economics metadata card (period, official source, description)
+                if (event.period.isNotBlank() || event.source.isNotBlank() || event.description.isNotBlank() || event.feedProvider.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "FICHE INDICATEUR",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (event.feedProvider.isNotBlank()) {
+                                    Text(
+                                        text = event.feedProvider,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = marketColors.bullish
+                                    )
+                                }
+                            }
+                            if (event.period.isNotBlank()) {
+                                Text(
+                                    text = "Période : ${event.period}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (event.revisedPrevious.isNotBlank()) {
+                                Text(
+                                    text = "Révision du précédent : ${event.previous.ifBlank { "N/D" }} → ${event.revisedPrevious}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = marketColors.warning
+                                )
+                            }
+                            if (event.source.isNotBlank()) {
+                                val canOpen = event.sourceUrl.startsWith("http://") || event.sourceUrl.startsWith("https://")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (canOpen) {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable { runCatching { uriHandler.openUri(event.sourceUrl) } }
+                                                    .padding(vertical = 2.dp)
+                                            } else {
+                                                Modifier
+                                            }
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Source : ${event.source}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (canOpen) marketColors.goldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (canOpen) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInNew,
+                                            contentDescription = "Ouvrir la source officielle",
+                                            tint = marketColors.goldAccent,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (event.description.isNotBlank()) {
+                                Text(
+                                    text = event.description,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 5,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (event.isAiAnalyzed && (event.aiBias != null || event.aiSummaryFr.isNotBlank() || event.aiScenarioFr.isNotBlank())) {
@@ -666,7 +991,7 @@ fun TradingEconomicsEventRow(
                     }
                 } else {
                     Text(
-                        text = "Analyse IA disponible dès la prochaine synchronisation des annonces majeures.",
+                        text = "Analyse IA disponible dès la prochaine synchronisation complète des annonces majeures.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -679,7 +1004,8 @@ fun TradingEconomicsEventRow(
 @Composable
 private fun CountryBadge(code: String) {
     val marketColors = LocalMarketColors.current
-    val isUsd = code.equals("USD", ignoreCase = true)
+    val upper = code.uppercase(Locale.US)
+    val isUsd = upper == "USD"
     Surface(
         shape = RoundedCornerShape(4.dp),
         color = if (isUsd) marketColors.bullishContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -689,7 +1015,7 @@ private fun CountryBadge(code: String) {
         )
     ) {
         Text(
-            text = code.uppercase(Locale.US),
+            text = upper,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold
@@ -731,50 +1057,6 @@ private fun ImpactBars(impact: EventImpact) {
     }
 }
 
-private fun parseNumericMacro(raw: String): Double? {
-    val cleaned = raw.trim()
-        .replace(",", "")
-        .replace("%", "")
-        .replace("$", "")
-        .uppercase(Locale.US)
-    if (cleaned.isBlank()) return null
-    val multiplier = when {
-        cleaned.endsWith("T") -> 1e12
-        cleaned.endsWith("B") -> 1e9
-        cleaned.endsWith("M") -> 1e6
-        cleaned.endsWith("K") -> 1e3
-        else -> 1.0
-    }
-    val numPart = cleaned.trimEnd('T', 'B', 'M', 'K', ' ')
-    return numPart.toDoubleOrNull()?.times(multiplier)
-}
-
-/**
- * Colors Actual vs Forecast from XAUUSD perspective:
- * - Hawkish / stronger USD data => Red (bearish XAUUSD)
- * - Dovish / weaker USD data => Green (bullish XAUUSD)
- * - Inverse for unemployment / jobless claims (higher = weaker economy = bullish XAUUSD)
- */
-private fun evaluateActualBiasForXau(
-    actual: String,
-    forecast: String,
-    title: String
-): com.example.model.DirectionalBias? {
-    val a = parseNumericMacro(actual) ?: return null
-    val f = parseNumericMacro(forecast) ?: return null
-    if (a == f) return com.example.model.DirectionalBias.NEUTRE
-    val isInverseMetric = title.contains("unemployment", ignoreCase = true) ||
-        title.contains("jobless", ignoreCase = true) ||
-        title.contains("claims", ignoreCase = true)
-    return if (a > f) {
-        if (isInverseMetric) com.example.model.DirectionalBias.HAUSSIER
-        else com.example.model.DirectionalBias.BAISSIER
-    } else {
-        if (isInverseMetric) com.example.model.DirectionalBias.BAISSIER
-        else com.example.model.DirectionalBias.HAUSSIER
-    }
-}
-
 private fun evaluateActualColorForXau(
     actual: String,
     forecast: String,
@@ -783,10 +1065,10 @@ private fun evaluateActualColorForXau(
     bearish: Color,
     neutral: Color
 ): Color {
-    return when (evaluateActualBiasForXau(actual, forecast, title)) {
-        com.example.model.DirectionalBias.HAUSSIER -> bullish
-        com.example.model.DirectionalBias.BAISSIER -> bearish
-        com.example.model.DirectionalBias.NEUTRE, null -> neutral
+    return when (MacroSurpriseEvaluator.evaluateBias(actual, forecast, title)) {
+        DirectionalBias.HAUSSIER -> bullish
+        DirectionalBias.BAISSIER -> bearish
+        DirectionalBias.NEUTRE, null -> neutral
     }
 }
 
@@ -799,7 +1081,7 @@ fun MacroSurpriseHistoryCard(
     val surprises = events
         .filter { it.actual.isNotBlank() && it.forecast.isNotBlank() }
         .sortedByDescending { it.scheduledAtEpochMs }
-        .take(6)
+        .take(8)
 
     if (surprises.isEmpty()) return
 
@@ -807,12 +1089,13 @@ fun MacroSurpriseHistoryCard(
     var bearCount = 0
     var inlineCount = 0
     surprises.forEach { ev ->
-        when (evaluateActualBiasForXau(ev.actual, ev.forecast, ev.title)) {
-            com.example.model.DirectionalBias.HAUSSIER -> bullCount++
-            com.example.model.DirectionalBias.BAISSIER -> bearCount++
+        when (MacroSurpriseEvaluator.evaluateBias(ev.actual, ev.forecast, ev.title)) {
+            DirectionalBias.HAUSSIER -> bullCount++
+            DirectionalBias.BAISSIER -> bearCount++
             else -> inlineCount++
         }
     }
+    val total = surprises.size.toFloat().coerceAtLeast(1f)
 
     Surface(
         modifier = modifier
@@ -828,20 +1111,14 @@ fun MacroSurpriseHistoryCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "HISTORIQUE DES SURPRISES (ACTUEL VS PRÉVISION)",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
-                    ),
-                    color = marketColors.goldAccent
-                )
-            }
+            Text(
+                text = "HISTORIQUE DES SURPRISES (ACTUEL VS PRÉVISION)",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp
+                ),
+                color = marketColors.goldAccent
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -867,20 +1144,51 @@ fun MacroSurpriseHistoryCard(
                 )
             }
 
+            // Proportional balance bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                if (bullCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(bullCount / total)
+                            .fillMaxHeight()
+                            .background(marketColors.bullish)
+                    )
+                }
+                if (inlineCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(inlineCount / total)
+                            .fillMaxHeight()
+                            .background(marketColors.neutral.copy(alpha = 0.6f))
+                    )
+                }
+                if (bearCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .weight(bearCount / total)
+                            .fillMaxHeight()
+                            .background(marketColors.bearish)
+                    )
+                }
+            }
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             surprises.forEachIndexed { index, ev ->
-                val bias = evaluateActualBiasForXau(ev.actual, ev.forecast, ev.title)
+                val assessment = MacroSurpriseEvaluator.assess(ev)
+                val bias = assessment?.biasForXau
                 val verdictColor = when (bias) {
-                    com.example.model.DirectionalBias.HAUSSIER -> marketColors.bullish
-                    com.example.model.DirectionalBias.BAISSIER -> marketColors.bearish
-                    else -> marketColors.neutral
+                    DirectionalBias.HAUSSIER -> marketColors.bullish
+                    DirectionalBias.BAISSIER -> marketColors.bearish
+                    else -> marketColors.goldAccent
                 }
-                val verdictText = when (bias) {
-                    com.example.model.DirectionalBias.HAUSSIER -> "HAUSSIER OR"
-                    com.example.model.DirectionalBias.BAISSIER -> "BAISSIER OR"
-                    else -> "NEUTRE"
-                }
+                val verdictText = assessment?.verdictShortFr ?: "EN LIGNE"
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -901,9 +1209,11 @@ fun MacroSurpriseHistoryCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = TimeFormatters.formatFullDateTime(ev.scheduledAtEpochMs),
+                            text = "${TimeFormatters.formatFullDateTime(ev.scheduledAtEpochMs)} • Préc. ${ev.previous.ifBlank { "—" }}",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -933,4 +1243,3 @@ fun MacroSurpriseHistoryCard(
         }
     }
 }
-

@@ -99,7 +99,15 @@ data class CalendarEventEntity(
     val aiSummaryFr: String = "",
     val aiScenarioFr: String = "",
     val isAiAnalyzed: Boolean = false,
-    val aiContextHash: String = ""
+    val aiContextHash: String = "",
+    val revisedPrevious: String = "",
+    val period: String = "",
+    val source: String = "",
+    val sourceUrl: String = "",
+    val description: String = "",
+    val category: String = "",
+    val feedProvider: String = "",
+    val updatedAtEpochMs: Long = 0L
 ) {
     fun toDomain(): EconomicEvent = EconomicEvent(
         id = id,
@@ -115,7 +123,15 @@ data class CalendarEventEntity(
         aiSummaryFr = aiSummaryFr,
         aiScenarioFr = aiScenarioFr,
         isAiAnalyzed = isAiAnalyzed,
-        aiContextHash = aiContextHash
+        aiContextHash = aiContextHash,
+        revisedPrevious = revisedPrevious,
+        period = period,
+        source = source,
+        sourceUrl = sourceUrl,
+        description = description,
+        category = category,
+        feedProvider = feedProvider,
+        updatedAtEpochMs = updatedAtEpochMs
     )
 
     companion object {
@@ -133,7 +149,15 @@ data class CalendarEventEntity(
             aiSummaryFr = event.aiSummaryFr,
             aiScenarioFr = event.aiScenarioFr,
             isAiAnalyzed = event.isAiAnalyzed,
-            aiContextHash = event.aiContextHash
+            aiContextHash = event.aiContextHash,
+            revisedPrevious = event.revisedPrevious,
+            period = event.period,
+            source = event.source,
+            sourceUrl = event.sourceUrl,
+            description = event.description,
+            category = event.category,
+            feedProvider = event.feedProvider,
+            updatedAtEpochMs = event.updatedAtEpochMs
         )
     }
 }

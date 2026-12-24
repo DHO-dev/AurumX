@@ -28,6 +28,7 @@ import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
 import com.example.model.KeyMarketLevels
 import com.example.model.MacroConfluenceSnapshot
+import com.example.model.MacroSurpriseEvaluator
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
 import com.example.model.RawNewsItem
@@ -120,6 +121,7 @@ class XauRepository(
     val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
 
     private val notifiedArticleIds = mutableSetOf<String>()
+    private val notifiedActualIds = mutableSetOf<String>()
     private val triggeredLevelAlerts = mutableSetOf<String>()
     private var previousSpotPrice: Double? = null
 
@@ -185,8 +187,8 @@ class XauRepository(
     }
 
     /**
-     * Sniper post-news refresh: fetches only the lightweight calendar JSON + spot BBO
-     * around a HIGH-impact release window so Actual values snap in immediately with minimal data.
+     * Sniper post-news refresh: fetches only a compact 12h live window + spot BBO
+     * around a release while Actual is still blank, upserting without wiping the week.
      */
     suspend fun refreshCalendarSniperOnly() {
         if (!isNetworkAvailable()) return
@@ -198,7 +200,7 @@ class XauRepository(
                 else runCatching { feedClient.fetchGoldReferenceQuote() }.getOrNull()
             }
             val calDeferred = async {
-                runCatching { feedClient.fetchEconomicCalendar() }.getOrNull()
+                runCatching { feedClient.fetchEconomicCalendar(sniperMode = true) }.getOrNull()
             }
             quoteDeferred.await()?.quote?.let { freshQuote ->
                 _goldQuote.value = freshQuote
@@ -208,27 +210,90 @@ class XauRepository(
             val calRes = calDeferred.await()
             if (calRes != null && calRes.health.availability == SourceAvailability.ONLINE && !calRes.notModified) {
                 val existingById = dao.getCalendarEventsSnapshot().associateBy { it.id }
-                val merged = calRes.events.map { ev ->
-                    val hash = calendarContextHash(ev)
-                    val prev = existingById[ev.id]
-                    if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
-                        ev.copy(
-                            aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
-                            aiConviction = prev.aiConviction,
-                            aiSummaryFr = prev.aiSummaryFr,
-                            aiScenarioFr = prev.aiScenarioFr,
-                            isAiAnalyzed = true,
-                            aiContextHash = hash
-                        )
-                    } else {
-                        ev.copy(aiContextHash = hash)
-                    }
+                val merged = calRes.events.map { ev -> mergeCalendarEvent(ev, existingById[ev.id]) }
+                if (merged.isNotEmpty()) {
+                    dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
+                    notifyNewlyPublishedActuals(existingById, merged, currentSettings)
                 }
-                dao.clearCalendarEvents()
-                dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
-                dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health)))
+                val totalCount = dao.getCalendarEventsSnapshot().size
+                dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health.copy(itemCount = totalCount))))
             }
             syncHomeWidget()
+        }
+    }
+
+    /**
+     * Fast 1-tap full calendar refresh (no RSS or Gemini batch).
+     */
+    suspend fun refreshCalendarOnly(): String? {
+        if (!isNetworkAvailable()) return "Aucune connexion réseau détectée."
+        val currentSettings = settingsStore.settings.first()
+        if (NewsSourceCatalog.calendarSource.id in currentSettings.disabledSourceIds) {
+            return "Source calendrier désactivée dans l'onglet Sources."
+        }
+        val calRes = runCatching { feedClient.fetchEconomicCalendar(sniperMode = false) }.getOrNull()
+            ?: return "Impossible de contacter le flux calendrier."
+        if (calRes.health.availability == SourceAvailability.ONLINE && !calRes.notModified && calRes.events.isNotEmpty()) {
+            val existingById = dao.getCalendarEventsSnapshot().associateBy { it.id }
+            val merged = calRes.events.map { ev -> mergeCalendarEvent(ev, existingById[ev.id]) }
+            dao.clearCalendarEvents()
+            dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
+            notifyNewlyPublishedActuals(existingById, merged, currentSettings)
+            dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health.copy(itemCount = merged.size))))
+            syncHomeWidget()
+            return null
+        }
+        dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health)))
+        return calRes.health.errorMessage ?: "Calendrier temporairement indisponible."
+    }
+
+    private fun mergeCalendarEvent(
+        incoming: EconomicEvent,
+        prev: CalendarEventEntity?
+    ): EconomicEvent {
+        val preserved = incoming.copy(
+            actual = incoming.actual.ifBlank { prev?.actual.orEmpty() },
+            forecast = incoming.forecast.ifBlank { prev?.forecast.orEmpty() },
+            previous = incoming.previous.ifBlank { prev?.previous.orEmpty() },
+            revisedPrevious = incoming.revisedPrevious.ifBlank { prev?.revisedPrevious.orEmpty() },
+            period = incoming.period.ifBlank { prev?.period.orEmpty() },
+            source = incoming.source.ifBlank { prev?.source.orEmpty() },
+            sourceUrl = incoming.sourceUrl.ifBlank { prev?.sourceUrl.orEmpty() },
+            description = incoming.description.ifBlank { prev?.description.orEmpty() },
+            category = incoming.category.ifBlank { prev?.category.orEmpty() },
+            feedProvider = incoming.feedProvider.ifBlank { prev?.feedProvider.orEmpty() }
+        )
+        val hash = calendarContextHash(preserved)
+        return if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
+            preserved.copy(
+                aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
+                aiConviction = prev.aiConviction,
+                aiSummaryFr = prev.aiSummaryFr,
+                aiScenarioFr = prev.aiScenarioFr,
+                isAiAnalyzed = true,
+                aiContextHash = hash
+            )
+        } else {
+            preserved.copy(aiContextHash = hash)
+        }
+    }
+
+    private fun notifyNewlyPublishedActuals(
+        existingById: Map<String, CalendarEventEntity>,
+        mergedEvents: List<EconomicEvent>,
+        settings: UserSettings
+    ) {
+        if (!settings.macroAlertsEnabled) return
+        val now = System.currentTimeMillis()
+        mergedEvents.forEach { ev ->
+            val prev = existingById[ev.id]
+            val wasMissing = prev != null && prev.actual.isBlank()
+            val justPublished = wasMissing && ev.actual.isNotBlank()
+            val isRecent = ev.scheduledAtEpochMs in (now - 45 * 60_000L)..(now + 5 * 60_000L)
+            if (justPublished && isRecent && notifiedActualIds.add(ev.id)) {
+                val verdict = MacroSurpriseEvaluator.assess(ev)?.verdictShortFr.orEmpty()
+                XauNotificationHelper.notifyMacroReleaseActual(context, ev, verdict)
+            }
         }
     }
 
@@ -287,10 +352,20 @@ class XauRepository(
             val cachedEventsValid = cachedCalendarSnapshot.all {
                 XauCalendarFilter.isImpactfulForXau(it.country, it.title, EventImpact.fromRaw(it.impact))
             }
+            val hasMissingRecentActual = cachedCalendarSnapshot.any { ev ->
+                ev.actual.isBlank() &&
+                    ev.scheduledAtEpochMs <= now &&
+                    ev.scheduledAtEpochMs >= now - 24 * 3_600_000L
+            }
+            val isLegacyForexFactoryCache = cachedCalendarSnapshot.any {
+                it.feedProvider.isBlank() || it.feedProvider == "ForexFactory"
+            }
             val calendarCacheFresh = cachedCalHealth != null &&
                 cachedCalHealth.availability == SourceAvailability.ONLINE &&
                 cachedCalendarSnapshot.isNotEmpty() &&
                 cachedEventsValid &&
+                !hasMissingRecentActual &&
+                !isLegacyForexFactoryCache &&
                 (now - cachedCalHealth.lastCheckedEpochMs) < CALENDAR_CACHE_TTL_MS
 
             val bundle = coroutineScope {
@@ -399,25 +474,11 @@ class XauRepository(
                 !typedCalendarResult.notModified
             ) {
                 val existingCalById = cachedCalendarSnapshot.associateBy { it.id }
-                val mergedEvents = typedCalendarResult.events.map { ev ->
-                    val hash = calendarContextHash(ev)
-                    val prev = existingCalById[ev.id]
-                    if (prev != null && prev.isAiAnalyzed && prev.aiContextHash == hash) {
-                        ev.copy(
-                            aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
-                            aiConviction = prev.aiConviction,
-                            aiSummaryFr = prev.aiSummaryFr,
-                            aiScenarioFr = prev.aiScenarioFr,
-                            isAiAnalyzed = true,
-                            aiContextHash = hash
-                        )
-                    } else {
-                        ev.copy(aiContextHash = hash)
-                    }
-                }
-                if (!calendarCacheFresh) {
+                val mergedEvents = typedCalendarResult.events.map { ev -> mergeCalendarEvent(ev, existingCalById[ev.id]) }
+                if (!calendarCacheFresh && mergedEvents.isNotEmpty()) {
                     dao.clearCalendarEvents()
                     dao.upsertCalendarEvents(mergedEvents.map { CalendarEventEntity.fromDomain(it) })
+                    notifyNewlyPublishedActuals(existingCalById, mergedEvents, currentSettings)
                 }
             }
 

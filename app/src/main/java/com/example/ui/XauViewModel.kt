@@ -58,6 +58,7 @@ data class AurumUiState(
     val isSpotPollingActive: Boolean = false,
     val isEcoWeekendPaused: Boolean = false,
     val isSniperActive: Boolean = false,
+    val isCalendarRefreshing: Boolean = false,
     val todayDataBytes: Long = 0L,
     val settings: UserSettings = UserSettings(),
     val filter: NewsFilterState = NewsFilterState(),
@@ -91,6 +92,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     private val _isForeground = MutableStateFlow(true)
     private val _isSpotPollingActive = MutableStateFlow(false)
     private val _isSniperActive = MutableStateFlow(false)
+    private val _isCalendarRefreshing = MutableStateFlow(false)
 
     private var refreshJob: Job? = null
     private var autoRefreshLoopJob: Job? = null
@@ -112,8 +114,13 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         repository.syncProgress,
         combine(repository.settings, repository.todayDataBytes) { s, bytes -> s to bytes },
         _filter,
-        combine(_lastError, _lastRefreshEpochMs, _isSpotPollingActive, _isSniperActive) { err, ts, polling, sniper ->
-            StatusFlags(err, ts, polling, sniper)
+        combine(
+            _lastError,
+            _lastRefreshEpochMs,
+            _isSpotPollingActive,
+            combine(_isSniperActive, _isCalendarRefreshing) { s, c -> s to c }
+        ) { err, ts, polling, (sniper, calRefreshing) ->
+            StatusFlags(err, ts, polling, sniper, calRefreshing)
         }
     ) { base, progress, (settings, dataBytes), filter, flags ->
         val filtered = base.articles.filter { article ->
@@ -144,6 +151,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             isSpotPollingActive = flags.polling && !weekendClosed,
             isEcoWeekendPaused = weekendClosed,
             isSniperActive = flags.sniper,
+            isCalendarRefreshing = flags.calendarRefreshing,
             todayDataBytes = dataBytes,
             settings = settings,
             filter = filter,
@@ -239,9 +247,11 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Sniper Post-News Mode: only polls calendar JSON + spot every 20s during the exact
-     * [T-60s .. T+5m] window of a HIGH-impact XAUUSD event while Actual is still empty.
-     * Consumes 0 bytes the rest of the day.
+     * Adaptive Sniper Post-News Mode:
+     * - [T-30s .. T+4m]: polls compact 12h calendar JSON every 10s (HOT sniper)
+     * - [T+4m .. T+20m]: polls every 20s until Actual prints
+     * - [T+20m .. T+2h]: polls every 60s for late revisions/releases
+     * Stops immediately once Actual is populated (0 bytes consumed the rest of the day).
      */
     private fun observeNewsSniperMode() {
         sniperLoopJob?.cancel()
@@ -249,21 +259,51 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 if (_isForeground.value && repository.syncProgress.value == SyncProgress.Idle) {
                     val now = System.currentTimeMillis()
-                    val activeRelease = uiState.value.calendarEvents.any { ev ->
-                        ev.impact == EventImpact.HIGH &&
-                            ev.actual.isBlank() &&
-                            now in (ev.scheduledAtEpochMs - 60_000L)..(ev.scheduledAtEpochMs + 5 * 60_000L)
+                    val pendingEvents = uiState.value.calendarEvents.filter { ev ->
+                        ev.actual.isBlank() &&
+                            (ev.impact == EventImpact.HIGH || (ev.country == "USD" && ev.impact == EventImpact.MEDIUM)) &&
+                            now >= (ev.scheduledAtEpochMs - 30_000L) &&
+                            now <= (ev.scheduledAtEpochMs + 2 * 3_600_000L)
                     }
-                    _isSniperActive.value = activeRelease
-                    if (activeRelease) {
+
+                    val inHotWindow = pendingEvents.any {
+                        now <= it.scheduledAtEpochMs + 4 * 60_000L
+                    }
+                    val inExtendedWindow = pendingEvents.any {
+                        now <= it.scheduledAtEpochMs + 20 * 60_000L
+                    }
+
+                    _isSniperActive.value = inHotWindow || inExtendedWindow
+
+                    if (pendingEvents.isNotEmpty()) {
                         repository.refreshCalendarSniperOnly()
-                        delay(20_000L)
+                        val waitMs = when {
+                            inHotWindow -> 10_000L
+                            inExtendedWindow -> 20_000L
+                            else -> 60_000L
+                        }
+                        delay(waitMs)
                         continue
                     }
                 } else {
                     _isSniperActive.value = false
                 }
                 delay(15_000L)
+            }
+        }
+    }
+
+    fun refreshCalendarOnly() {
+        if (_isCalendarRefreshing.value) return
+        viewModelScope.launch {
+            _isCalendarRefreshing.value = true
+            try {
+                val err = repository.refreshCalendarOnly()
+                if (err != null) {
+                    _lastError.value = err
+                }
+            } finally {
+                _isCalendarRefreshing.value = false
             }
         }
     }
@@ -441,6 +481,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         val error: String?,
         val refreshTs: Long?,
         val polling: Boolean,
-        val sniper: Boolean
+        val sniper: Boolean,
+        val calendarRefreshing: Boolean
     )
 }

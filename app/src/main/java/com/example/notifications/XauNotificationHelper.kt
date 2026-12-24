@@ -291,6 +291,33 @@ object XauNotificationHelper {
         )
     }
 
+    fun notifyMacroReleaseActual(
+        context: Context,
+        event: EconomicEvent,
+        verdictShort: String
+    ) {
+        if (event.actual.isBlank()) return
+        val title = "${event.country} • ${event.title} : ${event.actual}"
+        val prevPart = if (event.revisedPrevious.isNotBlank()) {
+            "${event.previous.ifBlank { "N/D" }} (rév. ${event.revisedPrevious})"
+        } else {
+            event.previous.ifBlank { "N/D" }
+        }
+        val body = buildString {
+            append("Actuel : ${event.actual}")
+            if (event.forecast.isNotBlank()) append(" • Prév. : ${event.forecast}")
+            append(" • Préc. : $prevPart")
+            if (verdictShort.isNotBlank()) append("\nImpact XAUUSD : $verdictShort")
+        }
+        showNotification(
+            context = context,
+            channelId = CHANNEL_MACRO,
+            notificationId = 6500 + (event.id.hashCode() and 0x03FF),
+            title = title,
+            body = body
+        )
+    }
+
     fun syncMacroEventAlarms(
         context: Context,
         events: List<EconomicEvent>,

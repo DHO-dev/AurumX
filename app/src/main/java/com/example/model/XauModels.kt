@@ -129,11 +129,11 @@ object NewsSourceCatalog {
 
     val calendarSource = NewsSourceDefinition(
         id = "ff_calendar",
-        name = "Calendrier Économique (ForexFactory / FairEconomy)",
-        domain = "nfs.faireconomy.media",
-        feedUrl = "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+        name = "Calendrier Économique (Trading Economics / BiQuote)",
+        domain = "economic-calendar.tradingview.com",
+        feedUrl = "https://economic-calendar.tradingview.com/events",
         category = SourceCategory.MACRO_CALENDAR,
-        descriptionFr = "Événements macro hebdomadaires filtrés USD et banques centrales majeures.",
+        descriptionFr = "Actuel, Prévision, Précédent, Révisions et source officielle temps réel (repli BiQuote & ForexFactory).",
         isRssNews = false
     )
 
@@ -227,7 +227,15 @@ data class EconomicEvent(
     val aiSummaryFr: String = "",
     val aiScenarioFr: String = "",
     val isAiAnalyzed: Boolean = false,
-    val aiContextHash: String = ""
+    val aiContextHash: String = "",
+    val revisedPrevious: String = "",
+    val period: String = "",
+    val source: String = "",
+    val sourceUrl: String = "",
+    val description: String = "",
+    val category: String = "",
+    val feedProvider: String = "",
+    val updatedAtEpochMs: Long = 0L
 )
 
 data class MacroDriverStatus(

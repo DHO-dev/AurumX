@@ -45,6 +45,7 @@ import com.example.model.EventImpact
 import com.example.model.SourceAvailability
 import com.example.ui.AurumUiState
 import com.example.ui.components.CalendarDayTableHeader
+import com.example.ui.components.CalendarLiveSourceStrip
 import com.example.ui.components.MacroSurpriseHistoryCard
 import com.example.ui.components.NewsLockoutBanner
 import com.example.ui.components.NextCatalystLiveBanner
@@ -61,6 +62,7 @@ fun CalendarScreen(
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    var onlyToday by rememberSaveable { mutableStateOf(false) }
     var onlyHighImpact by rememberSaveable { mutableStateOf(false) }
     var onlyUsd by rememberSaveable { mutableStateOf(false) }
     var onlyUpcoming by rememberSaveable { mutableStateOf(false) }
@@ -85,21 +87,37 @@ fun CalendarScreen(
             .sortedBy { it.scheduledAtEpochMs }
     }
 
-    // Next live catalyst banner prioritizes upcoming HIGH-impact XAUUSD news
+    val todayKey = remember(nowMs / 60_000L) { TimeFormatters.madagascarDayKey(nowMs) }
+
+    val publishedCount = remember(xauEvents) { xauEvents.count { it.actual.isNotBlank() } }
+
+    // Next live catalyst banner prioritizes upcoming or live-window HIGH-impact XAUUSD news
     val nextCatalyst = remember(xauEvents, nowMs / 5_000L) {
-        val upcomingHigh = xauEvents.firstOrNull {
-            it.impact == EventImpact.HIGH && it.scheduledAtEpochMs >= nowMs - 5 * 60_000L && it.actual.isBlank()
+        val liveHigh = xauEvents.firstOrNull {
+            it.impact == EventImpact.HIGH &&
+                it.actual.isBlank() &&
+                it.scheduledAtEpochMs >= nowMs - 20 * 60_000L
         }
-        upcomingHigh
-            ?: xauEvents.firstOrNull { it.scheduledAtEpochMs >= nowMs - 5 * 60_000L && it.actual.isBlank() }
+        liveHigh
+            ?: xauEvents.firstOrNull { it.scheduledAtEpochMs >= nowMs - 20 * 60_000L && it.actual.isBlank() }
             ?: xauEvents.lastOrNull { it.actual.isNotBlank() }
     }
 
-    val filteredEvents = remember(xauEvents, onlyHighImpact, onlyUsd, onlyUpcoming, onlyPublished, nowMs / 30_000L) {
+    val filteredEvents = remember(
+        xauEvents,
+        onlyToday,
+        onlyHighImpact,
+        onlyUsd,
+        onlyUpcoming,
+        onlyPublished,
+        todayKey,
+        nowMs / 30_000L
+    ) {
         xauEvents.filter { ev ->
-            (!onlyHighImpact || ev.impact == EventImpact.HIGH) &&
+            (!onlyToday || TimeFormatters.madagascarDayKey(ev.scheduledAtEpochMs) == todayKey) &&
+                (!onlyHighImpact || ev.impact == EventImpact.HIGH) &&
                 (!onlyUsd || ev.country == "USD") &&
-                (!onlyUpcoming || ev.scheduledAtEpochMs >= nowMs - 5 * 60_000L) &&
+                (!onlyUpcoming || ev.scheduledAtEpochMs >= nowMs - 20 * 60_000L) &&
                 (!onlyPublished || ev.actual.isNotBlank())
         }
     }
@@ -112,6 +130,7 @@ fun CalendarScreen(
     }
 
     val calendarSourceHealth = uiState.sourceHealth.firstOrNull { it.sourceId == "ff_calendar" }
+    val isRefreshing = uiState.isCalendarRefreshing || uiState.syncProgress != SyncProgress.Idle
 
     Column(modifier = modifier.fillMaxSize()) {
         Column(
@@ -148,10 +167,11 @@ fun CalendarScreen(
                 }
             }
 
-            Text(
-                text = "Format Trading Economics filtré XAUUSD : Actuel, Précédent, Prévision et compte à rebours live à l'heure de Madagascar (UTC+3).",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            CalendarLiveSourceStrip(
+                health = calendarSourceHealth,
+                isSniperActive = uiState.isSniperActive,
+                isRefreshing = isRefreshing,
+                onRefreshClick = onRefresh
             )
 
             if (calendarSourceHealth?.availability == SourceAvailability.UNAVAILABLE) {
@@ -172,8 +192,9 @@ fun CalendarScreen(
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     FilterChip(
-                        selected = !onlyUpcoming && !onlyHighImpact && !onlyUsd && !onlyPublished,
+                        selected = !onlyToday && !onlyUpcoming && !onlyHighImpact && !onlyUsd && !onlyPublished,
                         onClick = {
+                            onlyToday = false
                             onlyUpcoming = false
                             onlyHighImpact = false
                             onlyUsd = false
@@ -185,6 +206,18 @@ fun CalendarScreen(
                             selectedLabelColor = marketColors.bullish
                         ),
                         modifier = Modifier.testTag("calendar_filter_all")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = onlyToday,
+                        onClick = { onlyToday = !onlyToday },
+                        label = { Text("Aujourd'hui") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        ),
+                        modifier = Modifier.testTag("calendar_filter_today")
                     )
                 }
                 item {
@@ -233,7 +266,7 @@ fun CalendarScreen(
                             onlyPublished = !onlyPublished
                             if (onlyPublished) onlyUpcoming = false
                         },
-                        label = { Text("Publiés") },
+                        label = { Text("Publiés ($publishedCount)") },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = marketColors.bullishContainer,
                             selectedLabelColor = marketColors.bullish
@@ -245,7 +278,7 @@ fun CalendarScreen(
         }
 
         PullToRefreshBox(
-            isRefreshing = uiState.syncProgress != SyncProgress.Idle,
+            isRefreshing = isRefreshing,
             onRefresh = onRefresh,
             modifier = Modifier
                 .weight(1f)
@@ -299,9 +332,10 @@ fun CalendarScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if ((onlyUpcoming || onlyHighImpact || onlyUsd || onlyPublished) && xauEvents.isNotEmpty()) {
+                                if ((onlyToday || onlyUpcoming || onlyHighImpact || onlyUsd || onlyPublished) && xauEvents.isNotEmpty()) {
                                     OutlinedButton(
                                         onClick = {
+                                            onlyToday = false
                                             onlyUpcoming = false
                                             onlyHighImpact = false
                                             onlyUsd = false

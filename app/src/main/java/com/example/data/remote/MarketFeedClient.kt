@@ -6,6 +6,7 @@ import com.example.data.local.LocalSnapshotCache
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
+import com.example.model.MacroSurpriseEvaluator
 import com.example.model.NewsSourceCatalog
 import com.example.model.NewsSourceDefinition
 import com.example.model.RawNewsItem
@@ -74,17 +75,17 @@ object XauRelevanceFilter {
 
 object XauCalendarFilter {
     private val noiseRegex = Regex(
-        pattern = "\\b(crude oil|natural gas|gasoline|distillate|rig count|baker hughes|api weekly|beef|pork|corn|wheat|soybean|cotton|sugar|dairy|auction|redbook|nahb|nfib|mba mortgage|mortgage|pending home|existing home|new home|building permits|housing starts|wholesale inventories|business inventories|consumer credit|tic long-term|import prices|export prices|factory orders|vehicle sales|ward's|challenger|ibd/tipp|rcmd)\\b",
+        pattern = "\\b(crude oil|natural gas|gasoline|distillate|rig count|baker hughes|api weekly|ethanol|beef|pork|corn|wheat|soybean|cotton|sugar|dairy|usda|auction|bill auction|bond auction|note auction|tips auction|frn auction|redbook|nahb|nfib|mba|mortgage|pending home|existing home|new home|building permits|housing starts|wholesale inventories|business inventories|consumer credit|tic long-term|import prices|export prices|factory orders|vehicle sales|ward's|challenger|ibd/tipp|rcmd|car registration|business investment|new car)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
     private val usdKeyDriversRegex = Regex(
-        pattern = "\\b(fomc|fed|federal reserve|powell|waller|williams|bowman|barkin|kashkari|goolsbee|bostic|daly|cpi|pce|ppi|nfp|non-farm|nonfarm|payroll|unemployment|jobless|average hourly|jolts|adp|gdp|ism|pmi|retail sales|durable goods|consumer confidence|michigan|treasury|yield|rate|inflation|beige book|jackson hole|minutes|trade balance|empire state|philly fed|industrial production|core)\\b",
+        pattern = "\\b(fomc|fed|federal reserve|powell|waller|williams|bowman|barkin|kashkari|goolsbee|bostic|daly|cpi|pce|ppi|nfp|non-farm|nonfarm|payroll|unemployment|jobless|average hourly|jolts|adp|gdp|ism|pmi|retail sales|durable goods|consumer confidence|michigan|personal spending|personal income|treasury|yield|rate|inflation|beige book|jackson hole|minutes|trade balance|empire state|philly fed|industrial production|core)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
     private val majorCentralBankGoldRegex = Regex(
-        pattern = "\\b(interest rate|monetary policy|rate decision|policy rate|bank rate|refinancing rate|press conference|ecb|lagarde|boe|bailey|boj|ueda|snb|pboc|cpi|inflation|gdp|gold)\\b",
+        pattern = "\\b(interest rate|monetary policy|rate decision|policy rate|bank rate|refinancing rate|press conference|ecb|lagarde|boe|bailey|boj|ueda|snb|pboc|cpi|inflation|gdp|gold|pmi)\\b",
         options = setOf(RegexOption.IGNORE_CASE)
     )
 
@@ -93,11 +94,10 @@ object XauCalendarFilter {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return false
 
-        // Filter out non-gold commodity/local housing/minor survey noise
-        if (noiseRegex.containsMatchIn(cleanTitle) && impact != EventImpact.HIGH) return false
-        if (cleanTitle.contains("crude oil", ignoreCase = true) ||
-            cleanTitle.contains("natural gas", ignoreCase = true) ||
-            cleanTitle.contains("rig count", ignoreCase = true)
+        // Always drop non-gold commodity/ag/mortgage/bond-auction noise regardless of importance
+        if (noiseRegex.containsMatchIn(cleanTitle)) return false
+        if (cleanTitle.contains("ex energy & housing", ignoreCase = true) ||
+            cleanTitle.contains("ex food, energy & housing", ignoreCase = true)
         ) return false
 
         return when (code) {
@@ -237,126 +237,412 @@ class MarketFeedClient(
             }
         }
 
-    suspend fun fetchEconomicCalendar(): CalendarFetchResult = withContext(Dispatchers.IO) {
-        val source = NewsSourceCatalog.calendarSource
-        val now = System.currentTimeMillis()
-        try {
-            val reqBuilder = Request.Builder()
-                .url(source.feedUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
-                .header("Accept", "application/json")
-            snapshotCache?.getEtag(source.id)?.let { reqBuilder.header("If-None-Match", it) }
-            snapshotCache?.getLastModified(source.id)?.let { reqBuilder.header("If-Modified-Since", it) }
-            val request = reqBuilder.build()
+    private fun formatIsoUtc(epochMs: Long): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date(epochMs))
+    }
 
-            client.newCall(request).execute().use { response ->
-                if (response.code == 304) {
-                    return@withContext CalendarFetchResult(
-                        events = emptyList(),
-                        health = SourceHealth(
-                            sourceId = source.id,
-                            sourceName = source.name,
-                            domain = source.domain,
-                            category = source.category,
-                            availability = SourceAvailability.ONLINE,
-                            itemCount = 0,
-                            lastCheckedEpochMs = now,
-                            errorMessage = "Cache HTTP 304"
-                        ),
-                        notModified = true
-                    )
+    private fun formatDateUtc(epochMs: Long): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        sdf.timeZone = TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date(epochMs))
+    }
+
+    private fun mapCountryToCurrency(countryCode: String, rawCurrency: String): String {
+        val cc = countryCode.trim().uppercase(Locale.US)
+        val cur = rawCurrency.trim().uppercase(Locale.US)
+        if (cur in setOf("USD", "EUR", "GBP", "JPY", "CHF", "CNY")) return cur
+        return when (cc) {
+            "US" -> "USD"
+            "EU", "DE", "FR", "IT", "ES", "NL" -> "EUR"
+            "GB", "UK" -> "GBP"
+            "JP" -> "JPY"
+            "CH" -> "CHF"
+            "CN" -> "CNY"
+            else -> cur.ifBlank { cc }
+        }
+    }
+
+    private fun stableCalendarEventId(currency: String, title: String, epochMs: Long): String {
+        val minuteBucket = epochMs / 60_000L
+        return RssFeedParser.stableId("cal|$currency|${MacroSurpriseEvaluator.normalizeMatchKey(title)}|$minuteBucket")
+    }
+
+    private fun fetchTradingViewCalendarEvents(
+        fromMs: Long,
+        toMs: Long,
+        now: Long
+    ): List<EconomicEvent> {
+        val fromIso = formatIsoUtc(fromMs)
+        val toIso = formatIsoUtc(toMs)
+        val url = "https://economic-calendar.tradingview.com/events" +
+            "?from=$fromIso&to=$toIso&countries=US,EU,DE,FR,GB,JP,CH,CN&minImportance=0"
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+            .header("Accept", "application/json")
+            .header("Origin", "https://www.tradingview.com")
+            .header("Referer", "https://www.tradingview.com/")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("Trading Economics HTTP ${response.code}")
+            }
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) return emptyList()
+
+            val arr = JSONObject(body).optJSONArray("result") ?: return emptyList()
+            val results = mutableListOf<EconomicEvent>()
+            val seenIds = mutableSetOf<String>()
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("title", "").trim()
+                if (title.isBlank()) continue
+
+                val countryRaw = obj.optString("country", "").trim()
+                val currencyRaw = obj.optString("currency", "").trim()
+                val currency = mapCountryToCurrency(countryRaw, currencyRaw)
+                val dateStr = obj.optString("date", "")
+                val epochMs = RssFeedParser.parseDateToEpoch(dateStr) ?: continue
+
+                val importanceInt = obj.optInt("importance", -1)
+                val impact = when {
+                    importanceInt >= 1 -> EventImpact.HIGH
+                    importanceInt == 0 -> EventImpact.MEDIUM
+                    else -> EventImpact.LOW
                 }
-                if (!response.isSuccessful) {
-                    val errMsg = if (response.code == 429) {
-                        "HTTP 429 (limite de requêtes atteinte — réessayez dans quelques minutes)"
-                    } else {
-                        "HTTP ${response.code}"
-                    }
-                    return@withContext CalendarFetchResult(
-                        events = emptyList(),
-                        health = SourceHealth(
-                            sourceId = source.id,
-                            sourceName = source.name,
-                            domain = source.domain,
-                            category = source.category,
-                            availability = SourceAvailability.UNAVAILABLE,
-                            itemCount = 0,
-                            lastCheckedEpochMs = now,
-                            errorMessage = errMsg
-                        )
-                    )
+                if (!XauCalendarFilter.isImpactfulForXau(currency, title, impact)) continue
+
+                val unit = if (obj.isNull("unit")) "" else obj.optString("unit", "")
+                val scale = if (obj.isNull("scale")) "" else obj.optString("scale", "")
+
+                val actual = if (obj.isNull("actual")) "" else {
+                    val v = obj.optDouble("actual", Double.NaN)
+                    if (v.isNaN()) "" else MacroSurpriseEvaluator.formatMacroNumber(v, unit, scale)
+                }
+                val forecast = if (obj.isNull("forecast")) "" else {
+                    val v = obj.optDouble("forecast", Double.NaN)
+                    if (v.isNaN()) "" else MacroSurpriseEvaluator.formatMacroNumber(v, unit, scale)
+                }
+                val previous = if (obj.isNull("previous")) "" else {
+                    val v = obj.optDouble("previous", Double.NaN)
+                    if (v.isNaN()) "" else MacroSurpriseEvaluator.formatMacroNumber(v, unit, scale)
                 }
 
-                val body = response.body?.string().orEmpty()
-                if (body.isBlank()) {
-                    return@withContext CalendarFetchResult(
-                        events = emptyList(),
-                        health = SourceHealth(
-                            sourceId = source.id,
-                            sourceName = source.name,
-                            domain = source.domain,
-                            category = source.category,
-                            availability = SourceAvailability.UNAVAILABLE,
-                            itemCount = 0,
-                            lastCheckedEpochMs = now,
-                            errorMessage = "Calendrier JSON vide"
-                        )
-                    )
-                }
+                val period = listOf(
+                    if (obj.isNull("period")) "" else obj.optString("period", "").trim(),
+                    if (obj.isNull("referencePeriod")) "" else obj.optString("referencePeriod", "").trim()
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
 
-                snapshotCache?.saveHttpValidators(
-                    sourceId = source.id,
-                    etag = response.header("ETag"),
-                    lastModified = response.header("Last-Modified")
+                val sourceName = if (obj.isNull("source")) "" else obj.optString("source", "").trim()
+                val sourceUrl = if (obj.isNull("source_url")) "" else obj.optString("source_url", "").trim()
+                    .let { if (it.startsWith("http://") || it.startsWith("https://")) it else "" }
+                val comment = if (obj.isNull("comment")) "" else obj.optString("comment", "").trim()
+                val category = if (obj.isNull("category")) "" else obj.optString("category", "").trim()
+
+                val id = stableCalendarEventId(currency, title, epochMs)
+                if (!seenIds.add(id)) continue
+
+                results.add(
+                    EconomicEvent(
+                        id = id,
+                        title = title,
+                        country = currency,
+                        impact = impact,
+                        scheduledAtEpochMs = epochMs,
+                        forecast = forecast,
+                        previous = previous,
+                        actual = actual,
+                        period = period,
+                        source = sourceName,
+                        sourceUrl = sourceUrl,
+                        description = comment,
+                        category = category,
+                        feedProvider = "Trading Economics",
+                        updatedAtEpochMs = now
+                    )
                 )
+            }
+            return results.sortedBy { it.scheduledAtEpochMs }
+        }
+    }
 
-                val arr = JSONArray(body)
-                val relevantEvents = mutableListOf<EconomicEvent>()
+    private fun fetchBiQuoteCalendarEvents(
+        fromMs: Long,
+        toMs: Long,
+        now: Long
+    ): List<EconomicEvent> {
+        val fromDate = formatDateUtc(fromMs)
+        val toDate = formatDateUtc(toMs)
+        val url = "https://biquote.io/api/calendar?countries=US,EU,GB,JP,CH,CN&from=$fromDate&to=$toDate"
 
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val title = obj.optString("title", "").trim()
-                    val country = obj.optString("country", "").trim().uppercase(Locale.US)
-                    val dateStr = obj.optString("date", "")
-                    val impactRaw = obj.optString("impact", "Low")
-                    val forecast = obj.optString("forecast", "")
-                    val previous = obj.optString("previous", "")
-                    val actual = obj.optString("actual", "")
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
+            .header("Accept", "application/json")
+            .build()
 
-                    val impact = EventImpact.fromRaw(impactRaw)
-                    if (!XauCalendarFilter.isImpactfulForXau(country, title, impact)) continue
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("BiQuote HTTP ${response.code}")
+            }
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) return emptyList()
 
-                    val epochMs = RssFeedParser.parseDateToEpoch(dateStr) ?: continue
-                    relevantEvents.add(
-                        EconomicEvent(
-                            id = RssFeedParser.stableId("cal|$country|$title|$dateStr"),
-                            title = title,
-                            country = country,
-                            impact = impact,
-                            scheduledAtEpochMs = epochMs,
-                            forecast = forecast,
-                            previous = previous,
-                            actual = actual
-                        )
-                    )
+            val arr = JSONArray(body)
+            val results = mutableListOf<EconomicEvent>()
+            val seenIds = mutableSetOf<String>()
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("name", "").trim()
+                if (title.isBlank()) continue
+
+                val countryRaw = obj.optString("countryCode", "")
+                val currency = mapCountryToCurrency(countryRaw, obj.optString("currency", ""))
+                val timeStr = obj.optString("time", "")
+                val epochMs = RssFeedParser.parseDateToEpoch(timeStr) ?: continue
+
+                val impact = EventImpact.fromRaw(obj.optString("importance", "low"))
+                if (!XauCalendarFilter.isImpactfulForXau(currency, title, impact)) continue
+
+                val unitRaw = obj.optString("unit", "").lowercase(Locale.US)
+                val unit = when (unitRaw) {
+                    "percent" -> "%"
+                    "currency" -> "$"
+                    else -> ""
+                }
+                val multRaw = obj.optString("multiplier", "").lowercase(Locale.US)
+                val scale = when (multRaw) {
+                    "thousands" -> "K"
+                    "millions" -> "M"
+                    "billions" -> "B"
+                    "trillions" -> "T"
+                    else -> ""
+                }
+                val digits = if (obj.isNull("digits")) null else obj.optInt("digits", 1).coerceIn(0, 3)
+
+                fun fmt(key: String): String {
+                    if (obj.isNull(key)) return ""
+                    val v = obj.optDouble(key, Double.NaN)
+                    return if (v.isNaN()) "" else MacroSurpriseEvaluator.formatMacroNumber(v, unit, scale, digits)
                 }
 
-                val sorted = relevantEvents.sortedBy { it.scheduledAtEpochMs }
-                CalendarFetchResult(
-                    events = sorted,
+                val actual = fmt("actual")
+                val forecast = fmt("forecast")
+                val previous = fmt("previous")
+                val revisedPrev = fmt("revisedPrevious")
+                val periodRaw = if (obj.isNull("period")) "" else obj.optString("period", "").take(7)
+                val sourceUrl = if (obj.isNull("sourceUrl")) "" else obj.optString("sourceUrl", "").trim()
+                    .let { if (it.startsWith("http://") || it.startsWith("https://")) it else "" }
+                val sector = if (obj.isNull("sector")) "" else obj.optString("sector", "").trim()
+
+                val id = stableCalendarEventId(currency, title, epochMs)
+                if (!seenIds.add(id)) continue
+
+                results.add(
+                    EconomicEvent(
+                        id = id,
+                        title = title,
+                        country = currency,
+                        impact = impact,
+                        scheduledAtEpochMs = epochMs,
+                        forecast = forecast,
+                        previous = previous,
+                        actual = actual,
+                        revisedPrevious = revisedPrev,
+                        period = periodRaw,
+                        source = sourceUrl.removePrefix("https://").removePrefix("http://").trimEnd('/'),
+                        sourceUrl = sourceUrl,
+                        category = sector,
+                        feedProvider = "BiQuote",
+                        updatedAtEpochMs = now
+                    )
+                )
+            }
+            return results.sortedBy { it.scheduledAtEpochMs }
+        }
+    }
+
+    private fun fetchForexFactoryFallback(now: Long): List<EconomicEvent> {
+        val request = Request.Builder()
+            .url("https://nfs.faireconomy.media/ff_calendar_thisweek.json")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) XauCore/1.0")
+            .header("Accept", "application/json")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("ForexFactory HTTP ${response.code}")
+            }
+            val body = response.body?.string().orEmpty()
+            if (body.isBlank()) return emptyList()
+            val arr = JSONArray(body)
+            val results = mutableListOf<EconomicEvent>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("title", "").trim()
+                val country = obj.optString("country", "").trim().uppercase(Locale.US)
+                val dateStr = obj.optString("date", "")
+                val impact = EventImpact.fromRaw(obj.optString("impact", "Low"))
+                if (!XauCalendarFilter.isImpactfulForXau(country, title, impact)) continue
+                val epochMs = RssFeedParser.parseDateToEpoch(dateStr) ?: continue
+                results.add(
+                    EconomicEvent(
+                        id = stableCalendarEventId(country, title, epochMs),
+                        title = title,
+                        country = country,
+                        impact = impact,
+                        scheduledAtEpochMs = epochMs,
+                        forecast = obj.optString("forecast", ""),
+                        previous = obj.optString("previous", ""),
+                        actual = obj.optString("actual", ""),
+                        feedProvider = "ForexFactory",
+                        updatedAtEpochMs = now
+                    )
+                )
+            }
+            return results.sortedBy { it.scheduledAtEpochMs }
+        }
+    }
+
+    private fun enrichWithBiQuote(
+        primary: List<EconomicEvent>,
+        biQuoteEvents: List<EconomicEvent>
+    ): List<EconomicEvent> {
+        if (biQuoteEvents.isEmpty()) return primary
+        val bqBySlotAndKey = biQuoteEvents.associateBy {
+            "${it.country}|${it.scheduledAtEpochMs / 60_000L}|${MacroSurpriseEvaluator.normalizeMatchKey(it.title)}"
+        }
+        val bqBySlot = biQuoteEvents.groupBy { "${it.country}|${it.scheduledAtEpochMs / 60_000L}" }
+
+        return primary.map { ev ->
+            val slot = "${ev.country}|${ev.scheduledAtEpochMs / 60_000L}"
+            val normKey = MacroSurpriseEvaluator.normalizeMatchKey(ev.title)
+            val exactMatch = bqBySlotAndKey["$slot|$normKey"]
+            val fuzzyMatch = exactMatch ?: bqBySlot[slot]?.firstOrNull { candidate ->
+                val ck = MacroSurpriseEvaluator.normalizeMatchKey(candidate.title)
+                (normKey.contains("corepce") && ck.contains("corepce")) ||
+                    (normKey.contains("durablegoods") && !normKey.contains("core") && ck.contains("durablegoods") && !ck.contains("core")) ||
+                    (normKey.contains("joblessclaims") && ck.contains("joblessclaims")) ||
+                    (normKey.contains("gdp") && normKey.contains("qoq") && ck.contains("gdp") && ck.contains("qoq") && !ck.contains("price")) ||
+                    (normKey.contains("cpi") && normKey.contains("mom") && !normKey.contains("core") && ck.contains("cpi") && ck.contains("mom") && !ck.contains("core")) ||
+                    (normKey.contains("corecpi") && normKey.contains("mom") && ck.contains("corecpi") && ck.contains("mom")) ||
+                    (normKey.contains("nonfarm") && ck.contains("nonfarm")) ||
+                    (normKey.contains("unemploymentrate") && ck.contains("unemploymentrate")) ||
+                    (normKey.contains("retailsales") && !normKey.contains("core") && ck.contains("retailsales") && !ck.contains("core")) ||
+                    (normKey.contains("consumerconfidence") && ck.contains("consumerconfidence"))
+            }
+            if (fuzzyMatch == null) ev else ev.copy(
+                actual = ev.actual.ifBlank { fuzzyMatch.actual },
+                forecast = ev.forecast.ifBlank { fuzzyMatch.forecast },
+                previous = ev.previous.ifBlank { fuzzyMatch.previous },
+                revisedPrevious = ev.revisedPrevious.ifBlank { fuzzyMatch.revisedPrevious },
+                sourceUrl = ev.sourceUrl.ifBlank { fuzzyMatch.sourceUrl }
+            )
+        }
+    }
+
+    suspend fun fetchEconomicCalendar(sniperMode: Boolean = false): CalendarFetchResult =
+        withContext(Dispatchers.IO) {
+            val source = NewsSourceCatalog.calendarSource
+            val now = System.currentTimeMillis()
+            val fromMs = if (sniperMode) now - 6 * 3_600_000L else now - 2 * 24 * 3_600_000L
+            val toMs = if (sniperMode) now + 6 * 3_600_000L else now + 7 * 24 * 3_600_000L
+
+            var tvEvents: List<EconomicEvent>? = null
+            var tvError: String? = null
+            var bqEvents: List<EconomicEvent>? = null
+            var bqError: String? = null
+
+            // Primary: TradingView / Trading Economics (live actual + official source + period + definition)
+            try {
+                tvEvents = fetchTradingViewCalendarEvents(fromMs, toMs, now)
+            } catch (e: Exception) {
+                tvError = e.localizedMessage ?: "Trading Economics indisponible"
+                Log.w(TAG, "TradingView calendar failed", e)
+            }
+
+            // Determine whether BiQuote is needed:
+            // - Always in full mode (adds revisedPrevious + backfills any missing actuals, only ~5 KB)
+            // - In sniper mode only if TradingView failed OR has a released event still missing Actual
+            val hasMissingDueActual = tvEvents.orEmpty().any {
+                it.actual.isBlank() && it.scheduledAtEpochMs <= now + 15_000L && it.scheduledAtEpochMs >= now - 2 * 3_600_000L
+            }
+            val shouldQueryBiQuote = tvEvents.isNullOrEmpty() || !sniperMode || hasMissingDueActual
+            if (shouldQueryBiQuote) {
+                try {
+                    bqEvents = fetchBiQuoteCalendarEvents(fromMs, toMs, now)
+                } catch (e: Exception) {
+                    bqError = e.localizedMessage ?: "BiQuote indisponible"
+                    Log.w(TAG, "BiQuote calendar failed", e)
+                }
+            }
+
+            if (!tvEvents.isNullOrEmpty()) {
+                val merged = if (!bqEvents.isNullOrEmpty()) enrichWithBiQuote(tvEvents, bqEvents) else tvEvents
+                val providerLabel = if (!bqEvents.isNullOrEmpty()) {
+                    "Trading Economics + BiQuote"
+                } else {
+                    "Trading Economics"
+                }
+                return@withContext CalendarFetchResult(
+                    events = merged,
                     health = SourceHealth(
                         sourceId = source.id,
                         sourceName = source.name,
                         domain = source.domain,
                         category = source.category,
                         availability = SourceAvailability.ONLINE,
-                        itemCount = sorted.size,
-                        lastCheckedEpochMs = now
+                        itemCount = merged.size,
+                        lastCheckedEpochMs = now,
+                        errorMessage = "Flux live : $providerLabel"
                     )
                 )
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed fetching economic calendar", e)
+
+            if (!bqEvents.isNullOrEmpty()) {
+                return@withContext CalendarFetchResult(
+                    events = bqEvents,
+                    health = SourceHealth(
+                        sourceId = source.id,
+                        sourceName = source.name,
+                        domain = "biquote.io",
+                        category = source.category,
+                        availability = SourceAvailability.ONLINE,
+                        itemCount = bqEvents.size,
+                        lastCheckedEpochMs = now,
+                        errorMessage = "Secours live : BiQuote"
+                    )
+                )
+            }
+
+            // Tertiary fallback: ForexFactory weekly JSON
+            try {
+                val ffEvents = fetchForexFactoryFallback(now)
+                if (ffEvents.isNotEmpty()) {
+                    return@withContext CalendarFetchResult(
+                        events = ffEvents,
+                        health = SourceHealth(
+                            sourceId = source.id,
+                            sourceName = source.name,
+                            domain = "nfs.faireconomy.media",
+                            category = source.category,
+                            availability = SourceAvailability.ONLINE,
+                            itemCount = ffEvents.size,
+                            lastCheckedEpochMs = now,
+                            errorMessage = "Secours : ForexFactory (chiffres réels différés)"
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "ForexFactory fallback failed", e)
+            }
+
             CalendarFetchResult(
                 events = emptyList(),
                 health = SourceHealth(
@@ -367,11 +653,10 @@ class MarketFeedClient(
                     availability = SourceAvailability.UNAVAILABLE,
                     itemCount = 0,
                     lastCheckedEpochMs = now,
-                    errorMessage = e.localizedMessage ?: "Calendrier indisponible"
+                    errorMessage = tvError ?: bqError ?: "Calendrier indisponible"
                 )
             )
         }
-    }
 
     private data class GoldPriceOrgSnapshot(
         val price: Double,
