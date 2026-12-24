@@ -4,96 +4,131 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg_terminal"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp">
 
-    <!-- Header: Brand + Madagascar Session + Updated EAT -->
+    <!-- Left: Live 24h Madagascar Trading Session Watch -->
+    <ImageView
+        android:id="@+id/widget_session_watch"
+        android:layout_width="90dp"
+        android:layout_height="90dp"
+        android:contentDescription="Montre des sessions de trading XAUUSD heure Madagascar"
+        android:scaleType="fitCenter" />
+
+    <!-- Right: Brand, Session Status, Spot XAUUSD, Bias & Next Catalyst -->
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_marginStart="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/widget_brand"
-            android:layout_width="wrap_content"
+        <!-- Header: Brand + Active Session Badge -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="XauCore"
-            android:textColor="#00E676"
-            android:textSize="12sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/widget_session"
-            android:layout_width="0dp"
+            <TextView
+                android:id="@+id/widget_brand"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="XauCore"
+                android:textColor="#00E676"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_session"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="• Session EAT"
+                android:textColor="#00E676"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/widget_refresh_btn"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:background="@android:color/transparent"
+                android:contentDescription="Actualiser le cours XAUUSD sur le widget"
+                android:padding="4dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_refresh" />
+        </LinearLayout>
+
+        <!-- Spot Price + % Change -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
+            android:layout_marginTop="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widget_spot_price"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="—"
+                android:textColor="#F8FAFC"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_spot_change"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="—"
+                android:textColor="#00E676"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Scalping / Day Bias row -->
+        <TextView
+            android:id="@+id/widget_bias_line"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="• Session EAT"
-            android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            android:text="Scalp : —  •  Day : —"
+            android:textColor="#CBD5E1"
+            android:textSize="10.5sp" />
 
+        <!-- Next High-Impact Event -->
+        <TextView
+            android:id="@+id/widget_next_event"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Aucune annonce proche"
+            android:textColor="#FF4D5E"
+            android:textSize="10sp" />
+
+        <!-- Session Countdown & Last Update -->
         <TextView
             android:id="@+id/widget_updated"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:text="—"
-            android:textColor="#64748B"
-            android:textSize="10sp" />
+            android:textColor="#6E8289"
+            android:textSize="9.5sp" />
     </LinearLayout>
-
-    <!-- Spot Price + % Change -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/widget_spot_price"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="—"
-            android:textColor="#F8FAFC"
-            android:textSize="22sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_spot_change"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:text="—"
-            android:textColor="#00E676"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-    </LinearLayout>
-
-    <!-- Scalping / Day Bias row -->
-    <TextView
-        android:id="@+id/widget_bias_line"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="Scalp : —  •  Day : —"
-        android:textColor="#CBD5E1"
-        android:textSize="11sp" />
-
-    <!-- Next High-Impact Event -->
-    <TextView
-        android:id="@+id/widget_next_event"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="Aucune annonce proche"
-        android:textColor="#FF4D5E"
-        android:textSize="11sp" />
 
 </LinearLayout>

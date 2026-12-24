@@ -59,6 +59,9 @@ class LocalSnapshotCache(context: Context) {
         val root = JSONObject().put("updatedAtEpochMs", snapshot.updatedAtEpochMs)
         snapshot.dxy?.let { root.put("dxy", encodeMacroQuote(it)) }
         snapshot.us10y?.let { root.put("us10y", encodeMacroQuote(it)) }
+        snapshot.xagUsd?.let { root.put("xagUsd", encodeMacroQuote(it)) }
+        snapshot.vix?.let { root.put("vix", encodeMacroQuote(it)) }
+        snapshot.goldSilverRatio?.let { root.put("goldSilverRatio", it) }
         snapshot.keyLevels?.let { lvl ->
             val lvlObj = JSONObject()
                 .put("asianSessionComplete", lvl.asianSessionComplete)
@@ -67,8 +70,12 @@ class LocalSnapshotCache(context: Context) {
             lvl.todayOpen?.let { lvlObj.put("todayOpen", it) }
             lvl.previousDayHigh?.let { lvlObj.put("previousDayHigh", it) }
             lvl.previousDayLow?.let { lvlObj.put("previousDayLow", it) }
+            lvl.previousDayClose?.let { lvlObj.put("previousDayClose", it) }
             lvl.asianRangeHigh?.let { lvlObj.put("asianRangeHigh", it) }
             lvl.asianRangeLow?.let { lvlObj.put("asianRangeLow", it) }
+            lvl.todayHigh?.let { lvlObj.put("todayHigh", it) }
+            lvl.todayLow?.let { lvlObj.put("todayLow", it) }
+            lvl.adrUsd?.let { lvlObj.put("adrUsd", it) }
             val barsArr = JSONArray()
             lvl.intradayBars.takeLast(36).forEach { bar ->
                 barsArr.put(
@@ -91,6 +98,9 @@ class LocalSnapshotCache(context: Context) {
             val root = JSONObject(raw)
             val dxy = root.optJSONObject("dxy")?.let { decodeMacroQuote(it) }
             val us10y = root.optJSONObject("us10y")?.let { decodeMacroQuote(it) }
+            val xagUsd = root.optJSONObject("xagUsd")?.let { decodeMacroQuote(it) }
+            val vix = root.optJSONObject("vix")?.let { decodeMacroQuote(it) }
+            val gsRatio = root.optDouble("goldSilverRatio", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
             val keyLevels = root.optJSONObject("keyLevels")?.let { lvlObj ->
                 val barsArr = lvlObj.optJSONArray("bars") ?: JSONArray()
                 val bars = buildList {
@@ -108,8 +118,12 @@ class LocalSnapshotCache(context: Context) {
                     todayOpen = lvlObj.optDouble("todayOpen", Double.NaN).takeIf { !it.isNaN() },
                     previousDayHigh = lvlObj.optDouble("previousDayHigh", Double.NaN).takeIf { !it.isNaN() },
                     previousDayLow = lvlObj.optDouble("previousDayLow", Double.NaN).takeIf { !it.isNaN() },
+                    previousDayClose = lvlObj.optDouble("previousDayClose", Double.NaN).takeIf { !it.isNaN() },
                     asianRangeHigh = lvlObj.optDouble("asianRangeHigh", Double.NaN).takeIf { !it.isNaN() },
                     asianRangeLow = lvlObj.optDouble("asianRangeLow", Double.NaN).takeIf { !it.isNaN() },
+                    todayHigh = lvlObj.optDouble("todayHigh", Double.NaN).takeIf { !it.isNaN() },
+                    todayLow = lvlObj.optDouble("todayLow", Double.NaN).takeIf { !it.isNaN() },
+                    adrUsd = lvlObj.optDouble("adrUsd", Double.NaN).takeIf { !it.isNaN() },
                     asianSessionComplete = lvlObj.optBoolean("asianSessionComplete", false),
                     updatedAtEpochMs = lvlObj.optLong("updatedAtEpochMs", 0L),
                     sourceName = lvlObj.optString("sourceName", "Cache local"),
@@ -119,6 +133,9 @@ class LocalSnapshotCache(context: Context) {
             MacroConfluenceSnapshot(
                 dxy = dxy,
                 us10y = us10y,
+                xagUsd = xagUsd,
+                vix = vix,
+                goldSilverRatio = gsRatio,
                 keyLevels = keyLevels,
                 updatedAtEpochMs = root.optLong("updatedAtEpochMs", 0L)
             )

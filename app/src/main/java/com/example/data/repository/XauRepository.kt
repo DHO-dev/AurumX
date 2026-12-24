@@ -123,6 +123,8 @@ class XauRepository(
     private val notifiedArticleIds = mutableSetOf<String>()
     private val notifiedActualIds = mutableSetOf<String>()
     private val triggeredLevelAlerts = mutableSetOf<String>()
+    private val recentSpotTicks = ArrayDeque<Pair<Long, Double>>()
+    private var lastSpikeAlertMs: Long = 0L
     private var previousSpotPrice: Double? = null
 
     init {
@@ -290,7 +292,10 @@ class XauRepository(
             val wasMissing = prev != null && prev.actual.isBlank()
             val justPublished = wasMissing && ev.actual.isNotBlank()
             val isRecent = ev.scheduledAtEpochMs in (now - 45 * 60_000L)..(now + 5 * 60_000L)
-            if (justPublished && isRecent && notifiedActualIds.add(ev.id)) {
+            if (justPublished && isRecent &&
+                notifiedActualIds.add(ev.id) &&
+                !XauNotificationHelper.hasNotifiedSniperEvent(context, ev.id)
+            ) {
                 val verdict = MacroSurpriseEvaluator.assess(ev)?.verdictShortFr.orEmpty()
                 XauNotificationHelper.notifyMacroReleaseActual(context, ev, verdict)
             }
@@ -313,6 +318,15 @@ class XauRepository(
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun isMeteredMobileData(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        val onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        return cm.isActiveNetworkMetered && !onWifi
     }
 
     suspend fun refreshAll(forceReanalyzeSynthesis: Boolean = false): RefreshOutcome {
@@ -754,6 +768,8 @@ class XauRepository(
         dao.clearSynthesis()
         snapshotCache.clearSnapshots()
         triggeredLevelAlerts.clear()
+        recentSpotTicks.clear()
+        lastSpikeAlertMs = 0L
         previousSpotPrice = null
         syncHomeWidget()
     }
@@ -830,6 +846,40 @@ class XauRepository(
                     alertId = key,
                     title = "Cible XAUUSD atteinte ($dirLabel ${String.format(Locale.US, "%.2f", target)} $)",
                     body = "Prix actuel : ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(quote.updatedAtEpochMs)})."
+                )
+            }
+        }
+
+        // 2-minute volatility spike detector (0 extra bytes — reuses incoming spot ticks)
+        val nowMs = quote.updatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+        recentSpotTicks.addLast(nowMs to curr)
+        while (recentSpotTicks.isNotEmpty() && nowMs - recentSpotTicks.first().first > SPIKE_WINDOW_MS) {
+            recentSpotTicks.removeFirst()
+        }
+        if (settings.spikeAlertsEnabled &&
+            recentSpotTicks.size >= 2 &&
+            (nowMs - lastSpikeAlertMs) >= SPIKE_COOLDOWN_MS
+        ) {
+            val threshold = settings.spikeAlertThresholdUsd.coerceAtLeast(1.0)
+            var maxDelta = 0.0
+            var refPrice = curr
+            for ((_, samplePrice) in recentSpotTicks) {
+                val d = curr - samplePrice
+                if (kotlin.math.abs(d) > kotlin.math.abs(maxDelta)) {
+                    maxDelta = d
+                    refPrice = samplePrice
+                }
+            }
+            if (kotlin.math.abs(maxDelta) >= threshold) {
+                lastSpikeAlertMs = nowMs
+                val isUp = maxDelta > 0.0
+                val sign = if (isUp) "+" else ""
+                val dirLabel = if (isUp) "Hausse brutale" else "Baisse brutale"
+                XauNotificationHelper.notifyPriceLevelAlert(
+                    context = context,
+                    alertId = "SPIKE_$nowMs",
+                    title = "Spike XAUUSD $sign${String.format(Locale.US, "%.2f", maxDelta)} $ (< 2 min)",
+                    body = "$dirLabel : ${String.format(Locale.US, "%.2f", refPrice)} $ → ${String.format(Locale.US, "%.2f", curr)} $ (${TimeFormatters.formatClockTimeEat(nowMs)})."
                 )
             }
         }
@@ -914,6 +964,8 @@ class XauRepository(
         MAJOR_CALENDAR_REGEX.containsMatchIn(title)
 
     private companion object {
+        const val SPIKE_WINDOW_MS = 2 * 60 * 1000L
+        const val SPIKE_COOLDOWN_MS = 3 * 60 * 1000L
         val MAJOR_CALENDAR_REGEX = Regex(
             pattern = "\\b(nfp|non-farm|payroll|cpi|pce|fomc|fed|powell|rate|ppi|gdp|ism|retail sales|unemployment|ecb|lagarde|boe|bailey|boj|ueda)\\b",
             options = setOf(RegexOption.IGNORE_CASE)

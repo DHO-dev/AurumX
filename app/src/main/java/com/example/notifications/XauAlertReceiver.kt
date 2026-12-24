@@ -4,9 +4,27 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.data.local.AurumDatabase
+import com.example.data.local.CalendarEventEntity
+import com.example.data.local.DataUsageTracker
+import com.example.data.local.LocalSnapshotCache
+import com.example.data.local.SourceHealthEntity
+import com.example.data.remote.MarketFeedClient
+import com.example.model.DirectionalBias
+import com.example.model.MacroSurpriseEvaluator
+import com.example.model.SourceAvailability
+import com.example.widget.XauCoreWidgetProvider
+import kotlinx.coroutines.runBlocking
 
 class XauAlertReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == XauNotificationHelper.ACTION_SNIPER_CHECK) {
+            handleSniperCheck(context.applicationContext, intent)
+            return
+        }
+
         val channelId = intent.getStringExtra(XauNotificationHelper.EXTRA_CHANNEL_ID)
             ?: XauNotificationHelper.CHANNEL_MACRO
         val notificationId = intent.getIntExtra(XauNotificationHelper.EXTRA_NOTIFICATION_ID, 7000)
@@ -50,4 +68,95 @@ class XauAlertReceiver : BroadcastReceiver() {
             }
         }
     }
+
+    private fun handleSniperCheck(appContext: Context, intent: Intent) {
+        val targetId = intent.getStringExtra(XauNotificationHelper.EXTRA_SNIPER_EVENT_ID).orEmpty()
+        if (targetId.isBlank()) return
+        if (XauNotificationHelper.hasNotifiedSniperEvent(appContext, targetId)) return
+        if (!XauNotificationHelper.hasNotificationPermission(appContext)) return
+        if (!hasInternet(appContext)) return
+
+        val pendingResult = goAsync()
+        Thread {
+            try {
+                DataUsageTracker.init(appContext)
+                runBlocking {
+                    val dao = AurumDatabase.getInstance(appContext).aurumDao()
+                    val existingById = dao.getCalendarEventsSnapshot().associateBy { it.id }
+                    val existingTarget = existingById[targetId]
+                    if (existingTarget != null && existingTarget.actual.isNotBlank()) {
+                        XauNotificationHelper.markNotifiedSniperEvent(appContext, targetId)
+                        return@runBlocking
+                    }
+
+                    val cache = LocalSnapshotCache(appContext)
+                    val feedClient = MarketFeedClient(cache)
+                    val calRes = feedClient.fetchEconomicCalendar(sniperMode = true)
+                    if (calRes.health.availability != SourceAvailability.ONLINE || calRes.notModified) {
+                        return@runBlocking
+                    }
+
+                    val merged = calRes.events.map { incoming ->
+                        val prev = existingById[incoming.id]
+                        val preserved = incoming.copy(
+                            actual = incoming.actual.ifBlank { prev?.actual.orEmpty() },
+                            forecast = incoming.forecast.ifBlank { prev?.forecast.orEmpty() },
+                            previous = incoming.previous.ifBlank { prev?.previous.orEmpty() },
+                            revisedPrevious = incoming.revisedPrevious.ifBlank { prev?.revisedPrevious.orEmpty() },
+                            period = incoming.period.ifBlank { prev?.period.orEmpty() },
+                            source = incoming.source.ifBlank { prev?.source.orEmpty() },
+                            sourceUrl = incoming.sourceUrl.ifBlank { prev?.sourceUrl.orEmpty() },
+                            description = incoming.description.ifBlank { prev?.description.orEmpty() },
+                            category = incoming.category.ifBlank { prev?.category.orEmpty() },
+                            feedProvider = incoming.feedProvider.ifBlank { prev?.feedProvider.orEmpty() }
+                        )
+                        if (prev != null && prev.isAiAnalyzed) {
+                            preserved.copy(
+                                aiBias = prev.aiBias?.let { DirectionalBias.fromRaw(it) },
+                                aiConviction = prev.aiConviction,
+                                aiSummaryFr = prev.aiSummaryFr,
+                                aiScenarioFr = prev.aiScenarioFr,
+                                isAiAnalyzed = true,
+                                aiContextHash = prev.aiContextHash
+                            )
+                        } else {
+                            preserved
+                        }
+                    }
+
+                    if (merged.isNotEmpty()) {
+                        dao.upsertCalendarEvents(merged.map { CalendarEventEntity.fromDomain(it) })
+                        val totalCount = dao.getCalendarEventsSnapshot().size
+                        dao.upsertSourceHealth(
+                            listOf(SourceHealthEntity.fromDomain(calRes.health.copy(itemCount = totalCount)))
+                        )
+                    }
+
+                    val targetEvent = merged.firstOrNull { it.id == targetId }
+                    if (targetEvent != null &&
+                        targetEvent.actual.isNotBlank() &&
+                        !XauNotificationHelper.hasNotifiedSniperEvent(appContext, targetId)
+                    ) {
+                        val verdict = MacroSurpriseEvaluator.assess(targetEvent)?.verdictShortFr.orEmpty()
+                        XauNotificationHelper.notifyMacroReleaseActual(appContext, targetEvent, verdict)
+                    }
+
+                    XauCoreWidgetProvider.updateAllWidgets(appContext)
+                }
+            } catch (_: Exception) {
+                // Silent failure; next sniper offset alarm (+60s/+180s) will retry cleanly
+            } finally {
+                pendingResult.finish()
+            }
+        }.start()
+    }
+
+    private fun hasInternet(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
 }
+

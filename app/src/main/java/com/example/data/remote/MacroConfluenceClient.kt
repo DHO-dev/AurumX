@@ -83,6 +83,12 @@ class MacroConfluenceClient {
                     .firstNotNullOfOrNull { tvMap[it] }
                 val tvUs10y = listOf("TVC:US10Y", "FRED:DGS10")
                     .firstNotNullOfOrNull { tvMap[it] }
+                val tvXag = listOf("OANDA:XAGUSD", "FX_IDC:XAGUSD", "TVC:SILVER")
+                    .firstNotNullOfOrNull { tvMap[it] }
+                val tvVix = listOf("TVC:VIX", "CBOE:VIX")
+                    .firstNotNullOfOrNull { tvMap[it] }
+                val tvXau = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "TVC:GOLD")
+                    .firstNotNullOfOrNull { tvMap[it] }
 
                 val dxy = tvDxy?.let {
                     MacroQuote(
@@ -108,17 +114,58 @@ class MacroConfluenceClient {
                     )
                 } ?: yahooUs10yDeferred.await()
 
+                val xagUsd = tvXag?.let {
+                    MacroQuote(
+                        symbol = "XAGUSD",
+                        labelFr = "Argent Spot",
+                        value = it.price,
+                        changePercent = it.changePct,
+                        unitSuffix = " $",
+                        updatedAtEpochMs = nowMs,
+                        sourceName = it.symbol
+                    )
+                } ?: runCatching { fetchYahooMacroQuote("SI=F", "XAGUSD", "Argent Futures", " $", nowMs) }.getOrNull()
+
+                val vix = tvVix?.let {
+                    MacroQuote(
+                        symbol = "VIX",
+                        labelFr = "Indice Volatilité",
+                        value = it.price,
+                        changePercent = it.changePct,
+                        unitSuffix = "",
+                        updatedAtEpochMs = nowMs,
+                        sourceName = it.symbol
+                    )
+                } ?: runCatching { fetchYahooMacroQuote("^VIX", "VIX", "Indice Volatilité", "", nowMs) }.getOrNull()
+
+                val levels = levelsDeferred.await()
+                val refGold = tvXau?.price ?: levels?.intradayBars?.lastOrNull()?.close
+                val gsRatio = if (refGold != null && xagUsd != null && xagUsd.value > 0.0) {
+                    refGold / xagUsd.value
+                } else {
+                    null
+                }
+
                 MacroConfluenceSnapshot(
                     dxy = dxy,
                     us10y = us10y,
-                    keyLevels = levelsDeferred.await(),
+                    xagUsd = xagUsd,
+                    vix = vix,
+                    goldSilverRatio = gsRatio,
+                    keyLevels = levels,
                     updatedAtEpochMs = nowMs
                 )
             }
         }
 
     private fun fetchTradingViewMacroQuotes(): Map<String, TvTickerQuote> {
-        val tickers = listOf("TVC:DXY", "CAPITALCOM:DXY", "ICE:DXY", "TVC:US10Y")
+        val tickers = listOf(
+            "TVC:DXY", "CAPITALCOM:DXY", "ICE:DXY",
+            "TVC:US10Y",
+            "OANDA:XAGUSD", "FX_IDC:XAGUSD", "TVC:SILVER",
+            "TVC:VIX", "CBOE:VIX",
+            "OANDA:XAUUSD", "FX_IDC:XAUUSD", "TVC:GOLD"
+        )
         val payload = JSONObject()
             .put(
                 "symbols",
@@ -129,23 +176,21 @@ class MacroConfluenceClient {
             .put("columns", JSONArray(listOf("name", "close", "change")))
             .toString()
 
-        val request = Request.Builder()
-            .url("https://scanner.tradingview.com/cfd/scan")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
-            .header("Accept", "application/json")
-            .header("Origin", "https://www.tradingview.com")
-            .header("Referer", "https://www.tradingview.com/")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
         val result = mutableMapOf<String, TvTickerQuote>()
-        // Try global/cfd endpoints gracefully
         val endpoints = listOf(
             "https://scanner.tradingview.com/cfd/scan",
+            "https://scanner.tradingview.com/forex/scan",
             "https://scanner.tradingview.com/global/scan"
         )
         for (url in endpoints) {
-            val req = request.newBuilder().url(url).build()
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.tradingview.com")
+                .header("Referer", "https://www.tradingview.com/")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
             runCatching {
                 client.newCall(req).execute().use { response ->
                     if (!response.isSuccessful) return@use
@@ -162,7 +207,10 @@ class MacroConfluenceClient {
                     }
                 }
             }
-            if (result.containsKey("TVC:DXY") && result.containsKey("TVC:US10Y")) break
+            val hasCore = result.containsKey("TVC:DXY") && result.containsKey("TVC:US10Y") &&
+                (result.containsKey("OANDA:XAGUSD") || result.containsKey("TVC:SILVER")) &&
+                (result.containsKey("TVC:VIX") || result.containsKey("CBOE:VIX"))
+            if (hasCore) break
         }
         return result
     }
@@ -246,11 +294,20 @@ class MacroConfluenceClient {
             val (asiaStartMs, asiaEndMs) = computeAsianBoundsUtc(nowMs)
 
             var todayOpen: Double? = null
+            var todayHigh: Double? = null
+            var todayLow: Double? = null
             var pdh: Double? = null
             var pdl: Double? = null
+            var pdc: Double? = null
             var asiaHigh: Double? = null
             var asiaLow: Double? = null
             val bars = mutableListOf<PriceBarPoint>()
+
+            // Track daily high/low buckets (aligned on 17:00 NY Forex rollover) for 100% local ADR calculation
+            val nyTz = TimeZone.getTimeZone("America/New_York")
+            val dailyHighs = mutableMapOf<Int, Double>()
+            val dailyLows = mutableMapOf<Int, Double>()
+            val currentSessionDayKey = forexSessionDayKey(currentStartMs, nyTz)
 
             val count = minOf(timestamps.length(), opens.length(), highs.length(), lows.length())
             for (i in 0 until count) {
@@ -261,27 +318,54 @@ class MacroConfluenceClient {
                 val c = closes?.optDouble(i, Double.NaN) ?: Double.NaN
                 if (h.isNaN() || l.isNaN() || h <= 0.0 || l <= 0.0) continue
 
-                if (todayOpen == null && barMs >= currentStartMs && !o.isNaN() && o > 0.0) {
-                    todayOpen = o
+                if (barMs >= currentStartMs) {
+                    if (todayOpen == null && !o.isNaN() && o > 0.0) todayOpen = o
+                    todayHigh = if (todayHigh == null || h > todayHigh) h else todayHigh
+                    todayLow = if (todayLow == null || l < todayLow) l else todayLow
                 }
                 if (barMs in prevStartMs until prevEndMs) {
                     pdh = if (pdh == null || h > pdh) h else pdh
                     pdl = if (pdl == null || l < pdl) l else pdl
+                    if (!c.isNaN() && c > 0.0) pdc = c
                 }
                 if (barMs in asiaStartMs until asiaEndMs) {
                     asiaHigh = if (asiaHigh == null || h > asiaHigh) h else asiaHigh
                     asiaLow = if (asiaLow == null || l < asiaLow) l else asiaLow
                 }
+
+                val dayKey = forexSessionDayKey(barMs, nyTz)
+                if (dayKey != currentSessionDayKey) {
+                    val prevDH = dailyHighs[dayKey]
+                    val prevDL = dailyLows[dayKey]
+                    dailyHighs[dayKey] = if (prevDH == null || h > prevDH) h else prevDH
+                    dailyLows[dayKey] = if (prevDL == null || l < prevDL) l else prevDL
+                }
+
                 val plotClose = if (!c.isNaN() && c > 0.0) c else ((h + l) / 2.0)
                 bars.add(PriceBarPoint(timestampMs = barMs, close = plotClose, high = h, low = l))
             }
+
+            // Compute Average Daily Range (ADR) over up to 5 completed prior trading days
+            val completedRanges = dailyHighs.keys.sortedDescending()
+                .mapNotNull { dk ->
+                    val dh = dailyHighs[dk] ?: return@mapNotNull null
+                    val dl = dailyLows[dk] ?: return@mapNotNull null
+                    val r = dh - dl
+                    if (r > 0.5) r else null
+                }
+                .take(5)
+            val adrUsd = if (completedRanges.isNotEmpty()) completedRanges.average() else null
 
             val levels = KeyMarketLevels(
                 todayOpen = todayOpen,
                 previousDayHigh = pdh,
                 previousDayLow = pdl,
+                previousDayClose = pdc,
                 asianRangeHigh = asiaHigh,
                 asianRangeLow = asiaLow,
+                todayHigh = todayHigh,
+                todayLow = todayLow,
+                adrUsd = adrUsd,
                 asianSessionComplete = nowMs >= asiaEndMs,
                 updatedAtEpochMs = nowMs,
                 sourceName = sourceLabel,
@@ -289,6 +373,14 @@ class MacroConfluenceClient {
             )
             return if (levels.hasAnyLevel || bars.isNotEmpty()) levels else null
         }
+    }
+
+    private fun forexSessionDayKey(epochMs: Long, nyTz: TimeZone): Int {
+        val cal = Calendar.getInstance(nyTz).apply {
+            timeInMillis = epochMs
+            if (get(Calendar.HOUR_OF_DAY) >= 17) add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
     }
 
     private fun computeSessionBounds(nowMs: Long): Triple<Long, Long, Long> {

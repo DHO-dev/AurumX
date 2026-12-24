@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.example.R
 import com.example.data.remote.XauCalendarFilter
+import androidx.compose.material.icons.filled.CandlestickChart
 import com.example.data.repository.SyncProgress
 import com.example.model.EconomicEvent
 import com.example.model.XauConfluenceCalculator
@@ -44,9 +45,6 @@ import com.example.ui.AurumUiState
 import com.example.ui.components.CalendarDayTableHeader
 import com.example.ui.components.ConfluenceMeterCard
 import com.example.ui.components.GlobalBiasHeroCard
-import com.example.ui.components.IntradayGoldChartCard
-import com.example.ui.components.KeyLevelsCard
-import com.example.ui.components.MacroConfluenceRow
 import com.example.ui.components.MadagascarSessionWatchCard
 import com.example.ui.components.NewsLockoutBanner
 import com.example.ui.components.NewsScalpCard
@@ -66,17 +64,18 @@ fun DashboardScreen(
     onForceReanalyze: () -> Unit,
     onDismissError: () -> Unit,
     onOpenArticle: (String) -> Unit,
+    onOpenMarket: () -> Unit,
     onOpenAllNews: () -> Unit,
     onOpenCalendar: () -> Unit,
     onOpenSources: () -> Unit,
+    onOpenEcoSettings: () -> Unit = onOpenSources,
     modifier: Modifier = Modifier
 ) {
-    val now = System.currentTimeMillis()
     val isRefreshing = uiState.syncProgress != SyncProgress.Idle
 
     val topNews = uiState.articles
         .sortedByDescending { (if (it.isAnalyzed) it.impactScore else 0) * 1_000_000L + (it.publishedAtEpochMs / 1000L) }
-        .take(5)
+        .take(3)
 
     val confluenceScore = remember(uiState.synthesis, uiState.goldQuote, uiState.macroConfluence) {
         XauConfluenceCalculator.evaluate(
@@ -94,7 +93,7 @@ fun DashboardScreen(
                     it.scheduledAtEpochMs >= currentMs - 5 * 60_000L
             }
             .sortedBy { it.scheduledAtEpochMs }
-            .take(5)
+            .take(3)
     }
 
     PullToRefreshBox(
@@ -135,6 +134,40 @@ fun DashboardScreen(
                 )
             }
 
+            if (uiState.isEcoMobileActive) {
+                item {
+                    val marketColors = LocalMarketColors.current
+                    Surface(
+                        onClick = onOpenEcoSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("eco_4g_active_banner"),
+                        shape = MaterialTheme.shapes.small,
+                        color = marketColors.goldAccent.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, marketColors.goldAccent.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "ÉCO 4G ACTIF • Spot ≥ 60 s • News/IA ≥ 30 min",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = marketColors.goldAccent
+                            )
+                            Text(
+                                text = "Configurer →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 MadagascarSessionWatchCard(
                     calendarEvents = uiState.calendarEvents,
@@ -162,15 +195,7 @@ fun DashboardScreen(
                                 isMarketClosed = uiState.isEcoWeekendPaused
                             )
                             ConfluenceMeterCard(confluenceScore = confluenceScore)
-                            IntradayGoldChartCard(
-                                levels = uiState.macroConfluence?.keyLevels,
-                                goldQuote = uiState.goldQuote
-                            )
-                            MacroConfluenceRow(confluence = uiState.macroConfluence)
-                            KeyLevelsCard(
-                                levels = uiState.macroConfluence?.keyLevels,
-                                goldQuote = uiState.goldQuote
-                            )
+                            OpenMarketShortcutCard(onOpenMarket = onOpenMarket)
                         }
                         Column(
                             modifier = Modifier.weight(1f),
@@ -178,7 +203,7 @@ fun DashboardScreen(
                         ) {
                             SectionHeaderRow(
                                 title = "PROCHAINS CATALYSEURS",
-                                actionLabel = "Calendrier →",
+                                actionLabel = "Agenda →",
                                 testTag = "open_calendar_link",
                                 onAction = onOpenCalendar
                             )
@@ -211,32 +236,14 @@ fun DashboardScreen(
                     }
                 }
 
-                if ((uiState.macroConfluence?.keyLevels?.intradayBars?.size ?: 0) >= 4) {
-                    item {
-                        IntradayGoldChartCard(
-                            levels = uiState.macroConfluence?.keyLevels,
-                            goldQuote = uiState.goldQuote
-                        )
-                    }
-                }
-
                 item {
-                    MacroConfluenceRow(confluence = uiState.macroConfluence)
-                }
-
-                if (uiState.macroConfluence?.keyLevels?.hasAnyLevel == true) {
-                    item {
-                        KeyLevelsCard(
-                            levels = uiState.macroConfluence.keyLevels,
-                            goldQuote = uiState.goldQuote
-                        )
-                    }
+                    OpenMarketShortcutCard(onOpenMarket = onOpenMarket)
                 }
 
                 item {
                     SectionHeaderRow(
                         title = "ÉVÉNEMENTS MACRO À VENIR",
-                        actionLabel = "Voir tout →",
+                        actionLabel = "Agenda →",
                         testTag = "open_calendar_link",
                         onAction = onOpenCalendar
                     )
@@ -259,8 +266,8 @@ fun DashboardScreen(
             item {
                 Spacer(Modifier.height(4.dp))
                 SectionHeaderRow(
-                    title = "NEWS LES PLUS IMPACTANTES (XAUUSD)",
-                    actionLabel = "Flux complet →",
+                    title = "TOP NEWS IMPACTANTES",
+                    actionLabel = "Tout voir →",
                     testTag = "open_all_news_link",
                     onAction = onOpenAllNews
                 )
@@ -394,4 +401,56 @@ private fun DashboardCalendarPreviewCard(events: List<EconomicEvent>) {
         }
     }
 }
+
+@Composable
+private fun OpenMarketShortcutCard(onOpenMarket: () -> Unit) {
+    val marketColors = LocalMarketColors.current
+    Surface(
+        onClick = onOpenMarket,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("open_market_shortcut_card"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, marketColors.goldAccent.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CandlestickChart,
+                    contentDescription = null,
+                    tint = marketColors.goldAccent
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = "Graphique, Pivots, ADR & Macro",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "DXY • US10Y • XAGUSD • VIX • Ratio Au/Ag",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Text(
+                text = "Marché →",
+                style = MaterialTheme.typography.labelMedium,
+                color = marketColors.goldAccent
+            )
+        }
+    }
+}
+
 

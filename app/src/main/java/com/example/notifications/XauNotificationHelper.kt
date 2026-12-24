@@ -35,6 +35,12 @@ object XauNotificationHelper {
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_BRIEFING_TYPE = "extra_briefing_type"
 
+    const val ACTION_SNIPER_CHECK = "com.example.notifications.ACTION_SNIPER_CHECK"
+    const val EXTRA_SNIPER_EVENT_ID = "extra_sniper_event_id"
+    const val EXTRA_SNIPER_EVENT_TITLE = "extra_sniper_event_title"
+    const val EXTRA_SNIPER_EVENT_COUNTRY = "extra_sniper_event_country"
+    const val EXTRA_SNIPER_ATTEMPT = "extra_sniper_attempt"
+
     const val BRIEFING_LONDON = "london"
     const val BRIEFING_NY = "ny"
 
@@ -42,10 +48,12 @@ object XauNotificationHelper {
     const val SOUND_FILE_PREFIX = "file:"
 
     private const val LEAD_TIME_MS = 15 * 60 * 1000L
+    private val SNIPER_OFFSETS_MS = longArrayOf(15_000L, 60_000L, 180_000L)
     private const val REQ_CODE_LONDON = 9101
     private const val REQ_CODE_NY = 9102
     private const val PREFS_NAME = "xau_alert_prefs"
     private const val KEY_SCHEDULED_IDS = "scheduled_macro_req_codes"
+    private const val KEY_NOTIFIED_SNIPER_IDS = "notified_sniper_event_ids"
     private const val KEY_SOUND_URI = "notification_sound_uri"
     private const val KEY_CHANNEL_VERSION = "notification_channel_version"
     private const val KEY_LAST_CREATED_VERSION = "last_created_channel_version"
@@ -316,6 +324,25 @@ object XauNotificationHelper {
             title = title,
             body = body
         )
+        markNotifiedSniperEvent(context, event.id)
+    }
+
+    fun hasNotifiedSniperEvent(context: Context, eventId: String): Boolean {
+        if (eventId.isBlank()) return false
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_NOTIFIED_SNIPER_IDS, emptySet())
+            ?.contains(eventId) == true
+    }
+
+    fun markNotifiedSniperEvent(context: Context, eventId: String) {
+        if (eventId.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val current = prefs.getStringSet(KEY_NOTIFIED_SNIPER_IDS, emptySet()).orEmpty().toMutableList()
+        if (eventId !in current) {
+            current.add(eventId)
+            val trimmed = if (current.size > 80) current.takeLast(80) else current
+            prefs.edit().putStringSet(KEY_NOTIFIED_SNIPER_IDS, trimmed.toSet()).apply()
+        }
     }
 
     fun syncMacroEventAlarms(
@@ -327,19 +354,24 @@ object XauNotificationHelper {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val previousCodes = prefs.getStringSet(KEY_SCHEDULED_IDS, emptySet()).orEmpty()
 
-        // Cancel previously scheduled alarms cleanly
+        // Cancel previously scheduled alarms cleanly (both T-15m reminders and sniper checks)
         previousCodes.forEach { rawCode ->
             val code = rawCode.toIntOrNull() ?: return@forEach
-            val cancelIntent = Intent(context, XauAlertReceiver::class.java)
-            val pi = PendingIntent.getBroadcast(
-                context,
-                code,
-                cancelIntent,
-                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-            )
-            if (pi != null) {
-                alarmManager.cancel(pi)
-                pi.cancel()
+            val actions = listOf(null, ACTION_SNIPER_CHECK)
+            actions.forEach { actionStr ->
+                val cancelIntent = Intent(context, XauAlertReceiver::class.java).apply {
+                    if (actionStr != null) action = actionStr
+                }
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    code,
+                    cancelIntent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                )
+                if (pi != null) {
+                    alarmManager.cancel(pi)
+                    pi.cancel()
+                }
             }
         }
 
@@ -357,7 +389,7 @@ object XauNotificationHelper {
 
         val newCodes = mutableSetOf<String>()
         upcomingMajor.forEach { ev ->
-            val reqCode = 7000 + (ev.id.hashCode() and 0x0FFF)
+            val reqCode = 7000 + (ev.id.hashCode() and 0x03FF)
             val triggerAt = ev.scheduledAtEpochMs - LEAD_TIME_MS
             val biasHint = if (ev.isAiAnalyzed && ev.aiBias != null) {
                 " • Biais IA : ${ev.aiBias.shortFr} (${ev.aiConviction}%)"
@@ -380,6 +412,44 @@ object XauNotificationHelper {
             )
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             newCodes.add(reqCode.toString())
+        }
+
+        // Schedule lightweight closed-app background sniper checks at T+15s, T+60s, T+180s
+        // for upcoming HIGH-impact events whose Actual has not been published yet.
+        val sniperTargets = events
+            .filter {
+                it.impact == EventImpact.HIGH &&
+                    it.actual.isBlank() &&
+                    it.scheduledAtEpochMs >= now - 180_000L &&
+                    it.scheduledAtEpochMs <= now + 48 * 3_600_000L &&
+                    !hasNotifiedSniperEvent(context, it.id)
+            }
+            .sortedBy { it.scheduledAtEpochMs }
+            .take(8)
+
+        sniperTargets.forEach { ev ->
+            val baseBucket = (ev.id.hashCode() and 0xFF) // 0..255
+            SNIPER_OFFSETS_MS.forEachIndexed { attemptIndex, offsetMs ->
+                val triggerAt = ev.scheduledAtEpochMs + offsetMs
+                if (triggerAt > now + 2_000L) {
+                    val sniperCode = 8000 + (attemptIndex * 300) + baseBucket
+                    val sniperIntent = Intent(context, XauAlertReceiver::class.java).apply {
+                        action = ACTION_SNIPER_CHECK
+                        putExtra(EXTRA_SNIPER_EVENT_ID, ev.id)
+                        putExtra(EXTRA_SNIPER_EVENT_TITLE, ev.title)
+                        putExtra(EXTRA_SNIPER_EVENT_COUNTRY, ev.country)
+                        putExtra(EXTRA_SNIPER_ATTEMPT, attemptIndex)
+                    }
+                    val pi = PendingIntent.getBroadcast(
+                        context,
+                        sniperCode,
+                        sniperIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    newCodes.add(sniperCode.toString())
+                }
+            }
         }
 
         prefs.edit().putStringSet(KEY_SCHEDULED_IDS, newCodes).apply()

@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Newspaper
 import androidx.compose.material.icons.outlined.Tune
@@ -70,7 +72,13 @@ import com.example.ui.components.TimeFormatters
 import com.example.ui.screens.ArticleDetailScreen
 import com.example.ui.screens.CalendarScreen
 import com.example.ui.screens.DashboardScreen
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.ui.screens.MarketScreen
 import com.example.ui.screens.NewsFeedScreen
+import com.example.ui.screens.SettingsSubTab
 import com.example.ui.screens.SourcesConfigScreen
 import com.example.ui.theme.LocalMarketColors
 
@@ -82,6 +90,7 @@ private enum class TopDestination(
     val testTag: String
 ) {
     DASHBOARD("dashboard", R.string.nav_dashboard, Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_dashboard"),
+    MARKET("market", R.string.nav_market, Icons.Filled.CandlestickChart, Icons.Outlined.CandlestickChart, "nav_market"),
     NEWS("news", R.string.nav_news, Icons.Filled.Newspaper, Icons.Outlined.Newspaper, "nav_news"),
     CALENDAR("calendar", R.string.nav_calendar, Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_calendar"),
     SOURCES("sources", R.string.nav_sources, Icons.Filled.Tune, Icons.Outlined.Tune, "nav_sources")
@@ -101,6 +110,7 @@ fun AurumXApp(
     val isDetailRoute = currentDestination?.route?.startsWith("detail/") == true
     val marketColors = LocalMarketColors.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    var pendingSettingsTab by remember { mutableStateOf<SettingsSubTab?>(null) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -221,7 +231,13 @@ fun AurumXApp(
                                             contentDescription = stringResource(dest.labelRes)
                                         )
                                     },
-                                    label = { Text(stringResource(dest.labelRes)) },
+                                    label = {
+                                        Text(
+                                            text = stringResource(dest.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = marketColors.bullish,
                                         selectedTextColor = marketColors.bullish,
@@ -285,9 +301,25 @@ fun AurumXApp(
                             onForceReanalyze = { viewModel.refresh(forceSynthesis = true) },
                             onDismissError = viewModel::dismissError,
                             onOpenArticle = { id -> navController.navigate("detail/$id") },
+                            onOpenMarket = { navigateTopLevel(TopDestination.MARKET.route) },
                             onOpenAllNews = { navigateTopLevel(TopDestination.NEWS.route) },
                             onOpenCalendar = { navigateTopLevel(TopDestination.CALENDAR.route) },
-                            onOpenSources = { navigateTopLevel(TopDestination.SOURCES.route) }
+                            onOpenSources = {
+                                pendingSettingsTab = SettingsSubTab.SOURCES
+                                navigateTopLevel(TopDestination.SOURCES.route)
+                            },
+                            onOpenEcoSettings = {
+                                pendingSettingsTab = SettingsSubTab.DATA
+                                navigateTopLevel(TopDestination.SOURCES.route)
+                            }
+                        )
+                    }
+
+                    composable(TopDestination.MARKET.route) {
+                        MarketScreen(
+                            uiState = uiState,
+                            isExpandedWidth = isExpandedDashboard,
+                            onRefresh = { viewModel.refresh(forceSynthesis = false) }
                         )
                     }
 
@@ -301,7 +333,10 @@ fun AurumXApp(
                             onOpenArticle = { id -> navController.navigate("detail/$id") },
                             onRefresh = { viewModel.refresh(forceSynthesis = false) },
                             onDismissError = viewModel::dismissError,
-                            onOpenSources = { navigateTopLevel(TopDestination.SOURCES.route) }
+                            onOpenSources = {
+                                pendingSettingsTab = SettingsSubTab.SOURCES
+                                navigateTopLevel(TopDestination.SOURCES.route)
+                            }
                         )
                     }
 
@@ -315,6 +350,8 @@ fun AurumXApp(
                     composable(TopDestination.SOURCES.route) {
                         SourcesConfigScreen(
                             uiState = uiState,
+                            initialSubTab = pendingSettingsTab,
+                            onConsumeInitialSubTab = { pendingSettingsTab = null },
                             onSaveGeminiApiKey = viewModel::saveGeminiApiKey,
                             onToggleDarkTheme = viewModel::setDarkTheme,
                             onToggleKeepScreenOn = viewModel::setKeepScreenOn,
@@ -324,6 +361,9 @@ fun AurumXApp(
                             onToggleHighImpactNewsAlerts = viewModel::setHighImpactNewsAlertsEnabled,
                             onToggleSessionBriefingAlerts = viewModel::setSessionBriefingAlertsEnabled,
                             onToggleLevelBreakAlerts = viewModel::setLevelBreakAlertsEnabled,
+                            onToggleSpikeAlerts = viewModel::setSpikeAlertsEnabled,
+                            onSelectSpikeThreshold = viewModel::setSpikeAlertThresholdUsd,
+                            onToggleEcoMobileData = viewModel::setEcoMobileDataEnabled,
                             onSaveCustomPriceAlert = viewModel::setCustomPriceAlert,
                             onSetNotificationSound = viewModel::setNotificationSound,
                             onSetNotificationVolume = viewModel::setNotificationVolumePercent,

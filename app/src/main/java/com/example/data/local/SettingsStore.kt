@@ -31,7 +31,10 @@ data class UserSettings(
     val notificationSoundName: String = "Son par défaut",
     val notificationChannelVersion: Int = 1,
     val notificationVolumePercent: Int = 100,
-    val widgetAutoRefreshEnabled: Boolean = true
+    val widgetAutoRefreshEnabled: Boolean = true,
+    val spikeAlertsEnabled: Boolean = false,
+    val spikeAlertThresholdUsd: Double = 5.0,
+    val ecoMobileDataEnabled: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -54,6 +57,9 @@ class SettingsStore(private val context: Context) {
         val NOTIFICATION_CHANNEL_VERSION = intPreferencesKey("notification_channel_version")
         val NOTIFICATION_VOLUME_PERCENT = intPreferencesKey("notification_volume_percent")
         val WIDGET_AUTO_REFRESH_ENABLED = booleanPreferencesKey("widget_auto_refresh_enabled")
+        val SPIKE_ALERTS_ENABLED = booleanPreferencesKey("spike_alerts_enabled")
+        val SPIKE_ALERT_THRESHOLD_USD = doublePreferencesKey("spike_alert_threshold_usd")
+        val ECO_MOBILE_DATA_ENABLED = booleanPreferencesKey("eco_mobile_data_enabled")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -75,7 +81,10 @@ class SettingsStore(private val context: Context) {
             notificationSoundName = prefs[Keys.NOTIFICATION_SOUND_NAME] ?: "Son par défaut",
             notificationChannelVersion = prefs[Keys.NOTIFICATION_CHANNEL_VERSION] ?: 1,
             notificationVolumePercent = (prefs[Keys.NOTIFICATION_VOLUME_PERCENT] ?: 100).coerceIn(0, 100),
-            widgetAutoRefreshEnabled = prefs[Keys.WIDGET_AUTO_REFRESH_ENABLED] ?: true
+            widgetAutoRefreshEnabled = prefs[Keys.WIDGET_AUTO_REFRESH_ENABLED] ?: true,
+            spikeAlertsEnabled = prefs[Keys.SPIKE_ALERTS_ENABLED] ?: false,
+            spikeAlertThresholdUsd = (prefs[Keys.SPIKE_ALERT_THRESHOLD_USD] ?: 5.0).coerceIn(2.0, 50.0),
+            ecoMobileDataEnabled = prefs[Keys.ECO_MOBILE_DATA_ENABLED] ?: true
         )
     }
 
@@ -156,5 +165,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setWidgetAutoRefreshEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.WIDGET_AUTO_REFRESH_ENABLED] = enabled }
+    }
+
+    suspend fun setSpikeAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SPIKE_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setSpikeAlertThresholdUsd(thresholdUsd: Double) {
+        context.dataStore.edit { it[Keys.SPIKE_ALERT_THRESHOLD_USD] = thresholdUsd.coerceIn(2.0, 50.0) }
+    }
+
+    suspend fun setEcoMobileDataEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ECO_MOBILE_DATA_ENABLED] = enabled }
     }
 }

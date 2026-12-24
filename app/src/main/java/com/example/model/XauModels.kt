@@ -296,6 +296,14 @@ data class PriceBarPoint(
     val low: Double
 )
 
+data class DailyPivotLevels(
+    val pp: Double,
+    val r1: Double,
+    val r2: Double,
+    val s1: Double,
+    val s2: Double
+)
+
 data class KeyMarketLevels(
     val todayOpen: Double? = null,
     val previousDayHigh: Double? = null,
@@ -305,16 +313,55 @@ data class KeyMarketLevels(
     val asianSessionComplete: Boolean = false,
     val updatedAtEpochMs: Long = 0L,
     val sourceName: String = "",
-    val intradayBars: List<PriceBarPoint> = emptyList()
+    val intradayBars: List<PriceBarPoint> = emptyList(),
+    val previousDayClose: Double? = null,
+    val todayHigh: Double? = null,
+    val todayLow: Double? = null,
+    val adrUsd: Double? = null
 ) {
     val hasAnyLevel: Boolean
         get() = todayOpen != null || previousDayHigh != null || previousDayLow != null ||
             asianRangeHigh != null || asianRangeLow != null
+
+    val dailyPivots: DailyPivotLevels?
+        get() {
+            val h = previousDayHigh ?: return null
+            val l = previousDayLow ?: return null
+            val c = previousDayClose ?: ((h + l) / 2.0)
+            val pp = (h + l + c) / 3.0
+            val r1 = (2.0 * pp) - l
+            val s1 = (2.0 * pp) - h
+            val range = h - l
+            return DailyPivotLevels(
+                pp = pp,
+                r1 = r1,
+                r2 = pp + range,
+                s1 = s1,
+                s2 = pp - range
+            )
+        }
+
+    val todayRangeUsd: Double?
+        get() {
+            val h = todayHigh ?: return null
+            val l = todayLow ?: return null
+            return if (h >= l) h - l else null
+        }
+
+    val adrConsumedPercent: Int?
+        get() {
+            val adr = adrUsd?.takeIf { it > 0.0 } ?: return null
+            val cur = todayRangeUsd ?: return null
+            return kotlin.math.round((cur / adr) * 100.0).toInt().coerceAtLeast(0)
+        }
 }
 
 data class MacroConfluenceSnapshot(
     val dxy: MacroQuote? = null,
     val us10y: MacroQuote? = null,
+    val xagUsd: MacroQuote? = null,
+    val vix: MacroQuote? = null,
+    val goldSilverRatio: Double? = null,
     val keyLevels: KeyMarketLevels? = null,
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
@@ -386,6 +433,40 @@ object XauConfluenceCalculator {
                 ConfluenceSignal(
                     label = "US10Y",
                     valueLabel = "$sign${String.format(java.util.Locale.US, "%.2f%%", y.changePercent)}",
+                    bias = bias
+                )
+            )
+        }
+
+        // XAGUSD (Silver) moves positively with XAUUSD in precious-metals flows
+        confluence?.xagUsd?.let { ag ->
+            val bias = when {
+                ag.changePercent >= 0.35 -> DirectionalBias.HAUSSIER
+                ag.changePercent <= -0.35 -> DirectionalBias.BAISSIER
+                else -> DirectionalBias.NEUTRE
+            }
+            val sign = if (ag.changePercent >= 0) "+" else ""
+            signals.add(
+                ConfluenceSignal(
+                    label = "XAG",
+                    valueLabel = "$sign${String.format(java.util.Locale.US, "%.2f%%", ag.changePercent)}",
+                    bias = bias
+                )
+            )
+        }
+
+        // Elevated/spiking VIX supports safe-haven Gold demand
+        confluence?.vix?.let { vix ->
+            val bias = when {
+                vix.changePercent >= 3.0 -> DirectionalBias.HAUSSIER
+                vix.changePercent <= -3.0 -> DirectionalBias.BAISSIER
+                else -> DirectionalBias.NEUTRE
+            }
+            val sign = if (vix.changePercent >= 0) "+" else ""
+            signals.add(
+                ConfluenceSignal(
+                    label = "VIX",
+                    valueLabel = "$sign${String.format(java.util.Locale.US, "%.1f%%", vix.changePercent)}",
                     bias = bias
                 )
             )

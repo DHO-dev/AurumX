@@ -57,6 +57,7 @@ data class AurumUiState(
     val syncProgress: SyncProgress = SyncProgress.Idle,
     val isSpotPollingActive: Boolean = false,
     val isEcoWeekendPaused: Boolean = false,
+    val isEcoMobileActive: Boolean = false,
     val isSniperActive: Boolean = false,
     val isCalendarRefreshing: Boolean = false,
     val todayDataBytes: Long = 0L,
@@ -138,6 +139,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         val hasAppKey = settings.geminiApiKey.trim().isNotEmpty()
         val hasBuildKey = hasConfiguredBuildKey()
         val weekendClosed = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
+        val ecoMobileActive = settings.ecoMobileDataEnabled && repository.isMeteredMobileData()
 
         AurumUiState(
             synthesis = base.synthesis,
@@ -150,6 +152,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             syncProgress = progress,
             isSpotPollingActive = flags.polling && !weekendClosed,
             isEcoWeekendPaused = weekendClosed,
+            isEcoMobileActive = ecoMobileActive,
             isSniperActive = flags.sniper,
             isCalendarRefreshing = flags.calendarRefreshing,
             todayDataBytes = dataBytes,
@@ -197,14 +200,19 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeAutoRefreshSettings() {
         viewModelScope.launch {
             repository.settings
-                .map { it.autoRefreshMinutes }
+                .map { it.autoRefreshMinutes to it.ecoMobileDataEnabled }
                 .distinctUntilChanged()
-                .collect { minutes ->
+                .collect { (minutes, ecoEnabled) ->
                     autoRefreshLoopJob?.cancel()
                     if (minutes > 0) {
                         autoRefreshLoopJob = viewModelScope.launch {
                             while (isActive) {
-                                delay(minutes * 60_000L)
+                                val effectiveMinutes = if (ecoEnabled && repository.isMeteredMobileData()) {
+                                    maxOf(minutes, 30)
+                                } else {
+                                    minutes
+                                }
+                                delay(effectiveMinutes * 60_000L)
                                 if (_isForeground.value &&
                                     TradingSessionHelper.currentStatus().type != ForexSessionType.FERME &&
                                     repository.syncProgress.value == SyncProgress.Idle
@@ -221,20 +229,27 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeSpotPollingSettings() {
         viewModelScope.launch {
             combine(
-                repository.settings.map { it.spotPollingSeconds }.distinctUntilChanged(),
+                repository.settings
+                    .map { it.spotPollingSeconds to it.ecoMobileDataEnabled }
+                    .distinctUntilChanged(),
                 _isForeground
-            ) { seconds, foreground -> seconds to foreground }
-                .collect { (seconds, foreground) ->
+            ) { (seconds, ecoEnabled), foreground -> Triple(seconds, ecoEnabled, foreground) }
+                .collect { (seconds, ecoEnabled, foreground) ->
                     spotPollingLoopJob?.cancel()
                     _isSpotPollingActive.value = seconds > 0 && foreground
                     if (seconds > 0 && foreground) {
                         spotPollingLoopJob = viewModelScope.launch {
                             var tick = 0
                             while (isActive) {
-                                delay(seconds * 1_000L)
+                                val effectiveSeconds = if (ecoEnabled && repository.isMeteredMobileData()) {
+                                    maxOf(seconds, 60)
+                                } else {
+                                    seconds
+                                }
+                                delay(effectiveSeconds * 1_000L)
                                 val isWeekend = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
                                 if (!isWeekend && repository.syncProgress.value == SyncProgress.Idle) {
-                                    // Refresh DXY/US10Y every 3rd tick (~45-90s); key levels cached 10 min to save MB
+                                    // Refresh DXY/US10Y/XAG/VIX every 3rd tick (~45-180s); key levels cached 10 min
                                     val includeConfluence = (tick % 3 == 0)
                                     repository.refreshSpotAndConfluenceOnly(includeConfluence)
                                     tick++
@@ -392,6 +407,18 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLevelBreakAlertsEnabled(enabled: Boolean) {
         viewModelScope.launch { repository.settingsStore.setLevelBreakAlertsEnabled(enabled) }
+    }
+
+    fun setSpikeAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setSpikeAlertsEnabled(enabled) }
+    }
+
+    fun setSpikeAlertThresholdUsd(thresholdUsd: Double) {
+        viewModelScope.launch { repository.settingsStore.setSpikeAlertThresholdUsd(thresholdUsd) }
+    }
+
+    fun setEcoMobileDataEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setEcoMobileDataEnabled(enabled) }
     }
 
     fun setCustomPriceAlert(price: Double?, above: Boolean) {

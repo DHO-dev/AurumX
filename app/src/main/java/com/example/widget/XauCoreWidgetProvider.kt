@@ -61,27 +61,36 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action != ACTION_WIDGET_TICK) return
+        val isManual = intent.action == ACTION_WIDGET_MANUAL_REFRESH
+        if (intent.action != ACTION_WIDGET_TICK && !isManual) return
 
         val appContext = context.applicationContext
         val manager = AppWidgetManager.getInstance(appContext)
         val ids = manager.getAppWidgetIds(ComponentName(appContext, XauCoreWidgetProvider::class.java))
-        if (ids.isEmpty() || !isAutoRefreshEnabled(appContext)) {
+        if (ids.isEmpty()) {
             cancelScheduledTick(appContext)
             return
         }
 
-        // Schedule next 20s tick right away (non-wakeup ELAPSED_REALTIME)
-        scheduleNextTick(appContext)
+        if (!isManual) {
+            if (!isAutoRefreshEnabled(appContext)) {
+                cancelScheduledTick(appContext)
+                return
+            }
+            // Schedule next 20s tick right away (non-wakeup ELAPSED_REALTIME)
+            scheduleNextTick(appContext)
+        }
 
-        // Update session label & clock immediately from local cache
+        // Update session label & watch immediately from local cache
         updateAllWidgets(appContext)
 
-        // Pause network calls when screen is off, market is closed (weekend), or offline
+        // Manual refresh always fetches live Swissquote BBO when online;
+        // automatic ticks pause when screen is off or market is closed (weekend).
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isScreenOn = pm?.isInteractive ?: true
         val isWeekend = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
-        if (!isScreenOn || isWeekend || !hasInternet(appContext)) return
+        if (!hasInternet(appContext)) return
+        if (!isManual && (!isScreenOn || isWeekend)) return
 
         val pendingResult = goAsync()
         Thread {
@@ -116,9 +125,11 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_TICK = "com.example.widget.ACTION_WIDGET_TICK"
+        const val ACTION_WIDGET_MANUAL_REFRESH = "com.example.widget.ACTION_WIDGET_MANUAL_REFRESH"
         private const val TICK_INTERVAL_MS = 20_000L
         private const val TICK_WINDOW_MS = 4_000L
         private const val REQ_CODE_WIDGET_TICK = 9401
+        private const val REQ_CODE_WIDGET_MANUAL = 9402
         private const val PREFS_WIDGET = "xau_widget_prefs"
         private const val KEY_AUTO_REFRESH = "widget_auto_refresh_enabled"
         private const val SWISSQUOTE_URL =
@@ -226,8 +237,36 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
 
-            views.setTextViewText(R.id.widget_session, "• ${session.type.shortLabelFr} (${session.type.hoursLabelFr})")
-            views.setTextViewText(R.id.widget_updated, snap.updatedTimeEat)
+            val manualRefreshIntent = Intent(context, XauCoreWidgetProvider::class.java).apply {
+                action = ACTION_WIDGET_MANUAL_REFRESH
+            }
+            val manualRefreshPi = PendingIntent.getBroadcast(
+                context,
+                REQ_CODE_WIDGET_MANUAL,
+                manualRefreshIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_refresh_btn, manualRefreshPi)
+
+            val nowMs = System.currentTimeMillis()
+            val clock = TradingSessionHelper.madagascarClock(nowMs)
+            val watchBitmap = WidgetSessionWatchRenderer.render(
+                clock = clock,
+                activeType = session.type,
+                sizePx = 240
+            )
+            views.setImageViewBitmap(R.id.widget_session_watch, watchBitmap)
+
+            val sessionAccentHex = WidgetSessionWatchRenderer.sessionAccentHex(session.type)
+            views.setTextViewText(R.id.widget_session, "• ${session.type.labelFr}")
+            views.setTextColor(R.id.widget_session, Color.parseColor(sessionAccentHex))
+
+            val nextSessionCountdown = TradingSessionHelper.formatCountdown(session.nextChangeInMs)
+            val updatedShort = snap.updatedTimeEat.ifBlank { "—" }
+            views.setTextViewText(
+                R.id.widget_updated,
+                "Suiv. : ${session.nextSessionLabelFr} ($nextSessionCountdown)  •  Màj $updatedShort"
+            )
 
             val spotText = snap.spotPrice?.let {
                 String.format(Locale.US, "%,.2f $", it)

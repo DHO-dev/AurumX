@@ -37,27 +37,101 @@ import com.example.model.SessionSynthesis
 import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
+import com.example.ui.theme.MonoFontFamily
+
 @Composable
 fun MacroConfluenceRow(
     confluence: MacroConfluenceSnapshot?,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    val marketColors = LocalMarketColors.current
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        MacroQuoteCard(
-            quote = confluence?.dxy,
-            fallbackSymbol = "DXY",
-            fallbackLabel = "Dollar Index",
-            modifier = Modifier.weight(1f)
-        )
-        MacroQuoteCard(
-            quote = confluence?.us10y,
-            fallbackSymbol = "US10Y",
-            fallbackLabel = "Taux US 10 ans",
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MacroQuoteCard(
+                quote = confluence?.dxy,
+                fallbackSymbol = "DXY",
+                fallbackLabel = "Dollar Index",
+                inverseToGold = true,
+                deadbandPct = 0.03,
+                modifier = Modifier.weight(1f)
+            )
+            MacroQuoteCard(
+                quote = confluence?.us10y,
+                fallbackSymbol = "US10Y",
+                fallbackLabel = "Taux US 10 ans",
+                inverseToGold = true,
+                deadbandPct = 0.03,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            MacroQuoteCard(
+                quote = confluence?.xagUsd,
+                fallbackSymbol = "XAGUSD",
+                fallbackLabel = "Argent Spot",
+                inverseToGold = false,
+                deadbandPct = 0.15,
+                modifier = Modifier.weight(1f)
+            )
+            MacroQuoteCard(
+                quote = confluence?.vix,
+                fallbackSymbol = "VIX",
+                fallbackLabel = "Indice volatilité",
+                inverseToGold = false,
+                deadbandPct = 0.8,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        confluence?.goldSilverRatio?.let { ratio ->
+            val ratioHint = when {
+                ratio >= 88.0 -> "Or dominant"
+                ratio <= 75.0 -> "Argent fort"
+                else -> "Zone neutre"
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gold_silver_ratio_chip"),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Ratio Or / Argent (Au/Ag)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${String.format(Locale.US, "%.1f", ratio)}  •  $ratioHint",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = MonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = marketColors.goldAccent
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -66,6 +140,8 @@ private fun MacroQuoteCard(
     quote: MacroQuote?,
     fallbackSymbol: String,
     fallbackLabel: String,
+    inverseToGold: Boolean,
+    deadbandPct: Double,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -93,15 +169,24 @@ private fun MacroQuoteCard(
                     color = marketColors.goldAccent
                 )
                 if (quote != null) {
-                    // Inverse correlation hint for XAUUSD: rising DXY / US10Y usually pressures Gold
+                    val bullishForGold = if (inverseToGold) {
+                        quote.changePercent < -deadbandPct
+                    } else {
+                        quote.changePercent > deadbandPct
+                    }
+                    val bearishForGold = if (inverseToGold) {
+                        quote.changePercent > deadbandPct
+                    } else {
+                        quote.changePercent < -deadbandPct
+                    }
                     val goldImpactColor = when {
-                        quote.changePercent > 0.03 -> marketColors.bearish
-                        quote.changePercent < -0.03 -> marketColors.bullish
+                        bullishForGold -> marketColors.bullish
+                        bearishForGold -> marketColors.bearish
                         else -> marketColors.neutral
                     }
                     val goldHint = when {
-                        quote.changePercent > 0.03 -> "↓ or"
-                        quote.changePercent < -0.03 -> "↑ or"
+                        bullishForGold -> "↑ or"
+                        bearishForGold -> "↓ or"
                         else -> "• or"
                     }
                     Text(
@@ -263,6 +348,84 @@ fun KeyLevelsCard(
                 )
             }
 
+            levels.dailyPivots?.let { piv ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "POINTS PIVOTS JOURNALIERS (CLASSIQUES)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PivotMiniCell("S2", piv.s2, marketColors.bullish, Modifier.weight(1f))
+                        PivotMiniCell("S1", piv.s1, marketColors.bullish, Modifier.weight(1f))
+                        PivotMiniCell("PP", piv.pp, marketColors.goldAccent, Modifier.weight(1f))
+                        PivotMiniCell("R1", piv.r1, marketColors.bearish, Modifier.weight(1f))
+                        PivotMiniCell("R2", piv.r2, marketColors.bearish, Modifier.weight(1f))
+                    }
+                }
+            }
+
+            val adr = levels.adrUsd
+            val curRange = levels.todayRangeUsd
+            val adrPct = levels.adrConsumedPercent
+            if (adr != null && adr > 0.0 && curRange != null && adrPct != null) {
+                val barColor = when {
+                    adrPct >= 90 -> marketColors.bearish
+                    adrPct >= 75 -> marketColors.goldAccent
+                    else -> marketColors.bullish
+                }
+                val fraction = (adrPct / 100f).coerceIn(0f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ADR (5j) : $${String.format(Locale.US, "%.1f", curRange)} / $${String.format(Locale.US, "%.1f", adr)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = MonoFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "$adrPct% consommé",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = barColor
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        if (fraction > 0f) {
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .fillMaxHeight()
+                                    .background(barColor)
+                            )
+                        }
+                    }
+                    if (adrPct >= 90) {
+                        Text(
+                            text = "Amplitude journalière quasi épuisée — prudence sur les breakouts.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = marketColors.bearish
+                        )
+                    }
+                }
+            }
+
             if (positionHint != null) {
                 Text(
                     text = positionHint,
@@ -270,6 +433,44 @@ fun KeyLevelsCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PivotMiniCell(
+    label: String,
+    value: Double,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.32f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = accentColor
+            )
+            Text(
+                text = String.format(Locale.US, "%.0f", value),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
         }
     }
 }
