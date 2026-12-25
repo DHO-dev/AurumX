@@ -46,8 +46,10 @@ import com.example.ui.components.CalendarDayTableHeader
 import com.example.ui.components.ConfluenceMeterCard
 import com.example.ui.components.GlobalBiasHeroCard
 import com.example.ui.components.MadagascarSessionWatchCard
+import com.example.ui.components.MarketStatusBanner
 import com.example.ui.components.NewsLockoutBanner
 import com.example.ui.components.NewsScalpCard
+import com.example.ui.components.PreTradeChecklistCard
 import com.example.ui.components.RiskDisclaimerBanner
 import com.example.ui.components.SourceHealthAlertStrip
 import com.example.ui.components.SyncProgressBar
@@ -108,6 +110,12 @@ fun DashboardScreen(
         ) {
             item {
                 RiskDisclaimerBanner()
+            }
+
+            if (uiState.marketStatus.isClosed || uiState.marketStatus.isEarlyCloseWarning) {
+                item {
+                    MarketStatusBanner(status = uiState.marketStatus)
+                }
             }
 
             item {
@@ -172,6 +180,15 @@ fun DashboardScreen(
                 MadagascarSessionWatchCard(
                     calendarEvents = uiState.calendarEvents,
                     onOpenCalendar = onOpenCalendar
+                )
+            }
+
+            item(key = "dash_pre_trade_checklist") {
+                PreTradeChecklistCard(
+                    marketStatus = uiState.marketStatus,
+                    goldQuote = uiState.goldQuote,
+                    calendarEvents = uiState.calendarEvents,
+                    levels = uiState.macroConfluence?.keyLevels
                 )
             }
 

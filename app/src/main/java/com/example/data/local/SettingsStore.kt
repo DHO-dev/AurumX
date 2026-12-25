@@ -34,7 +34,10 @@ data class UserSettings(
     val widgetAutoRefreshEnabled: Boolean = true,
     val spikeAlertsEnabled: Boolean = false,
     val spikeAlertThresholdUsd: Double = 5.0,
-    val ecoMobileDataEnabled: Boolean = true
+    val ecoMobileDataEnabled: Boolean = true,
+    val spreadAlertsEnabled: Boolean = false,
+    val spreadAlertThresholdUsd: Double = 0.80,
+    val reopenAlertsEnabled: Boolean = true
 )
 
 class SettingsStore(private val context: Context) {
@@ -60,6 +63,9 @@ class SettingsStore(private val context: Context) {
         val SPIKE_ALERTS_ENABLED = booleanPreferencesKey("spike_alerts_enabled")
         val SPIKE_ALERT_THRESHOLD_USD = doublePreferencesKey("spike_alert_threshold_usd")
         val ECO_MOBILE_DATA_ENABLED = booleanPreferencesKey("eco_mobile_data_enabled")
+        val SPREAD_ALERTS_ENABLED = booleanPreferencesKey("spread_alerts_enabled")
+        val SPREAD_ALERT_THRESHOLD_USD = doublePreferencesKey("spread_alert_threshold_usd")
+        val REOPEN_ALERTS_ENABLED = booleanPreferencesKey("reopen_alerts_enabled")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -84,7 +90,10 @@ class SettingsStore(private val context: Context) {
             widgetAutoRefreshEnabled = prefs[Keys.WIDGET_AUTO_REFRESH_ENABLED] ?: true,
             spikeAlertsEnabled = prefs[Keys.SPIKE_ALERTS_ENABLED] ?: false,
             spikeAlertThresholdUsd = (prefs[Keys.SPIKE_ALERT_THRESHOLD_USD] ?: 5.0).coerceIn(2.0, 50.0),
-            ecoMobileDataEnabled = prefs[Keys.ECO_MOBILE_DATA_ENABLED] ?: true
+            ecoMobileDataEnabled = prefs[Keys.ECO_MOBILE_DATA_ENABLED] ?: true,
+            spreadAlertsEnabled = prefs[Keys.SPREAD_ALERTS_ENABLED] ?: false,
+            spreadAlertThresholdUsd = (prefs[Keys.SPREAD_ALERT_THRESHOLD_USD] ?: 0.80).coerceIn(0.30, 5.0),
+            reopenAlertsEnabled = prefs[Keys.REOPEN_ALERTS_ENABLED] ?: true
         )
     }
 
@@ -177,5 +186,17 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setEcoMobileDataEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ECO_MOBILE_DATA_ENABLED] = enabled }
+    }
+
+    suspend fun setSpreadAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SPREAD_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setSpreadAlertThresholdUsd(thresholdUsd: Double) {
+        context.dataStore.edit { it[Keys.SPREAD_ALERT_THRESHOLD_USD] = thresholdUsd.coerceIn(0.30, 5.0) }
+    }
+
+    suspend fun setReopenAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REOPEN_ALERTS_ENABLED] = enabled }
     }
 }

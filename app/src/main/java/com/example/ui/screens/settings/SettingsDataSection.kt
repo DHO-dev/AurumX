@@ -213,13 +213,13 @@ fun SettingsDataSection(
                         }
                     }
                     Text(
-                        text = if (uiState.isEcoWeekendPaused) {
-                            "Mode Éco Data : pause automatique active (marché fermé le week-end)."
+                        text = if (uiState.marketStatus.isClosed) {
+                            "Marché fermé (${uiState.marketStatus.shortReasonFr}) : analyse IA, polling et sniper en pause automatique."
                         } else {
-                            "Pause week-end, écran éteint, niveaux en cache 10 min et Sniper uniquement autour des annonces rouges."
+                            "Pause week-end, jours fériés Or, écran éteint, niveaux en cache 10 min et Sniper autour des annonces rouges."
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = marketColors.goldAccent
+                        color = if (uiState.marketStatus.isClosed) marketColors.bearish else marketColors.goldAccent
                     )
                 }
             }

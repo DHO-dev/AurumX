@@ -284,13 +284,20 @@ fun MadagascarSessionWatchCard(
                         overflow = TextOverflow.Ellipsis
                     )
 
+                    val badgeText = when {
+                        session.type == ForexSessionType.FERME && !session.closureReasonFr.isNullOrBlank() ->
+                            session.closureReasonFr.uppercase(Locale.FRANCE)
+                        session.isHoliday && !session.closureReasonFr.isNullOrBlank() ->
+                            session.closureReasonFr.uppercase(Locale.FRANCE)
+                        else -> session.type.volatilityLabelFr.uppercase(Locale.FRANCE)
+                    }
                     Surface(
                         shape = RoundedCornerShape(7.dp),
                         color = badgeContainerColor,
                         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.4f))
                     ) {
                         Text(
-                            text = session.type.volatilityLabelFr.uppercase(Locale.FRANCE),
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = accentColor,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -310,7 +317,11 @@ fun MadagascarSessionWatchCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = session.type.hoursLabelFr,
+                            text = if (session.type == ForexSessionType.FERME) {
+                                "IA & collecte en pause"
+                            } else {
+                                session.type.hoursLabelFr
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -318,7 +329,11 @@ fun MadagascarSessionWatchCard(
 
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = "Suivante : ${session.nextSessionLabelFr}",
+                            text = if (session.type == ForexSessionType.FERME) {
+                                "Réouverture estimée :"
+                            } else {
+                                "Suivante : ${session.nextSessionLabelFr}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

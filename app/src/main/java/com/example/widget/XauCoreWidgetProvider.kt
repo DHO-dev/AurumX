@@ -18,6 +18,7 @@ import com.example.R
 import com.example.data.local.DataUsageTracker
 import com.example.data.local.LocalSnapshotCache
 import com.example.model.ForexSessionType
+import com.example.model.GoldMarketHours
 import com.example.model.TradingSessionHelper
 import com.example.ui.components.TimeFormatters
 import okhttp3.OkHttpClient
@@ -126,17 +127,20 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_WIDGET_TICK = "com.example.widget.ACTION_WIDGET_TICK"
         const val ACTION_WIDGET_MANUAL_REFRESH = "com.example.widget.ACTION_WIDGET_MANUAL_REFRESH"
-        private const val TICK_INTERVAL_MS = 20_000L
+        private const val TICK_INTERVAL_WIFI_MS = 20_000L
+        private const val TICK_INTERVAL_4G_ECO_MS = 60_000L
         private const val TICK_WINDOW_MS = 4_000L
         private const val REQ_CODE_WIDGET_TICK = 9401
         private const val REQ_CODE_WIDGET_MANUAL = 9402
         private const val PREFS_WIDGET = "xau_widget_prefs"
         private const val KEY_AUTO_REFRESH = "widget_auto_refresh_enabled"
+        private const val KEY_ECO_MOBILE_DATA = "widget_eco_mobile_data_enabled"
         private const val SWISSQUOTE_URL =
             "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
 
         private const val COLOR_GREEN = "#00E676"
         private const val COLOR_RED = "#FF4D5E"
+        private const val COLOR_GOLD = "#F5B942"
         private const val COLOR_NEUTRAL = "#94A3B8"
 
         private val httpClient: OkHttpClient by lazy {
@@ -153,6 +157,22 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
                 .getBoolean(KEY_AUTO_REFRESH, true)
         }
 
+        fun isEcoMobileDataEnabled(context: Context): Boolean {
+            return context.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
+                .getBoolean(KEY_ECO_MOBILE_DATA, true)
+        }
+
+        fun setEcoMobileDataEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ECO_MOBILE_DATA, enabled)
+                .apply()
+            if (isAutoRefreshEnabled(context)) {
+                scheduleNextTick(context)
+            }
+            updateAllWidgets(context)
+        }
+
         fun setAutoRefreshEnabled(context: Context, enabled: Boolean) {
             context.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
                 .edit()
@@ -165,6 +185,23 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        private fun isMeteredMobileData(context: Context): Boolean {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            val onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            return cm.isActiveNetworkMetered && !onWifi
+        }
+
+        private fun effectiveTickIntervalMs(context: Context): Long {
+            return if (isEcoMobileDataEnabled(context) && isMeteredMobileData(context)) {
+                TICK_INTERVAL_4G_ECO_MS
+            } else {
+                TICK_INTERVAL_WIFI_MS
+            }
+        }
+
         fun scheduleNextTick(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, XauCoreWidgetProvider::class.java))
@@ -172,7 +209,7 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
 
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val pi = tickPendingIntent(context)
-            val triggerAt = SystemClock.elapsedRealtime() + TICK_INTERVAL_MS
+            val triggerAt = SystemClock.elapsedRealtime() + effectiveTickIntervalMs(context)
             runCatching {
                 am.setWindow(AlarmManager.ELAPSED_REALTIME, triggerAt, TICK_WINDOW_MS, pi)
             }.onFailure {
@@ -257,16 +294,35 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
             )
             views.setImageViewBitmap(R.id.widget_session_watch, watchBitmap)
 
+            val marketStatus = GoldMarketHours.status(nowMs)
             val sessionAccentHex = WidgetSessionWatchRenderer.sessionAccentHex(session.type)
-            views.setTextViewText(R.id.widget_session, "• ${session.type.labelFr}")
-            views.setTextColor(R.id.widget_session, Color.parseColor(sessionAccentHex))
+            val sessionHeader = if (marketStatus.isClosed) {
+                "• Fermé (${marketStatus.shortReasonFr})"
+            } else if (marketStatus.isEarlyCloseWarning) {
+                "• ${session.type.shortLabelFr} • Férié US"
+            } else {
+                "• ${session.type.labelFr}"
+            }
+            views.setTextViewText(R.id.widget_session, sessionHeader)
+            views.setTextColor(
+                R.id.widget_session,
+                Color.parseColor(if (marketStatus.isEarlyCloseWarning) COLOR_GOLD else sessionAccentHex)
+            )
 
+            val isEco4gActive = isEcoMobileDataEnabled(context) && isMeteredMobileData(context)
+            val ecoSuffix = if (!marketStatus.isClosed && isAutoRefreshEnabled(context) && isEco4gActive) {
+                " • 4G 60s"
+            } else {
+                ""
+            }
             val nextSessionCountdown = TradingSessionHelper.formatCountdown(session.nextChangeInMs)
             val updatedShort = snap.updatedTimeEat.ifBlank { "—" }
-            views.setTextViewText(
-                R.id.widget_updated,
-                "Suiv. : ${session.nextSessionLabelFr} ($nextSessionCountdown)  •  Màj $updatedShort"
-            )
+            val updatedLine = if (marketStatus.isClosed) {
+                "Réouv. dans $nextSessionCountdown • IA pause"
+            } else {
+                "${session.nextSessionLabelFr} ($nextSessionCountdown) • $updatedShort$ecoSuffix"
+            }
+            views.setTextViewText(R.id.widget_updated, updatedLine)
 
             val spotText = snap.spotPrice?.let {
                 String.format(Locale.US, "%,.2f $", it)
@@ -287,18 +343,32 @@ class XauCoreWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_spot_change, pctText)
             views.setTextColor(R.id.widget_spot_change, Color.parseColor(pctColor))
 
-            views.setTextViewText(
-                R.id.widget_bias_line,
-                "Scalp : ${snap.scalpBiasShort}  •  Day : ${snap.globalBiasShort}"
-            )
-            val biasColor = when {
-                snap.scalpBiasShort.contains("HAUSS", ignoreCase = true) -> COLOR_GREEN
-                snap.scalpBiasShort.contains("BAISS", ignoreCase = true) -> COLOR_RED
-                else -> "#CBD5E1"
+            if (marketStatus.isClosed) {
+                val reopenShort = marketStatus.reopenEpochMs?.let {
+                    GoldMarketHours.formatReopenShortEat(it)
+                } ?: "—"
+                views.setTextViewText(R.id.widget_bias_line, "Réouv. $reopenShort EAT")
+                views.setTextColor(R.id.widget_bias_line, Color.parseColor(COLOR_GOLD))
+            } else {
+                views.setTextViewText(
+                    R.id.widget_bias_line,
+                    "Scalp : ${snap.scalpBiasShort}  •  Day : ${snap.globalBiasShort}"
+                )
+                val biasColor = when {
+                    snap.scalpBiasShort.contains("HAUSS", ignoreCase = true) -> COLOR_GREEN
+                    snap.scalpBiasShort.contains("BAISS", ignoreCase = true) -> COLOR_RED
+                    else -> "#CBD5E1"
+                }
+                views.setTextColor(R.id.widget_bias_line, Color.parseColor(biasColor))
             }
-            views.setTextColor(R.id.widget_bias_line, Color.parseColor(biasColor))
 
-            views.setTextViewText(R.id.widget_next_event, snap.nextEventLabel)
+            val holidayHint = GoldMarketHours.upcomingHolidayWidgetHint(nowMs)
+            val eventLine = when {
+                marketStatus.isClosed -> "Fermeture : ${marketStatus.shortReasonFr} • ${snap.nextEventLabel}"
+                holidayHint != null -> "$holidayHint • ${snap.nextEventLabel}"
+                else -> snap.nextEventLabel
+            }
+            views.setTextViewText(R.id.widget_next_event, eventLine)
 
             manager.updateAppWidget(appWidgetId, views)
         }

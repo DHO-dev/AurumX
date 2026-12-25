@@ -560,7 +560,9 @@ data class MadagascarClock(
 data class ActiveSessionStatus(
     val type: ForexSessionType,
     val nextChangeInMs: Long,
-    val nextSessionLabelFr: String
+    val nextSessionLabelFr: String,
+    val closureReasonFr: String? = null,
+    val isHoliday: Boolean = false
 )
 
 object TradingSessionHelper {
@@ -568,50 +570,34 @@ object TradingSessionHelper {
 
     fun madagascarClock(nowMs: Long = System.currentTimeMillis()): MadagascarClock {
         val mgaCal = java.util.Calendar.getInstance(MADAGASCAR_TZ).apply { timeInMillis = nowMs }
-        val utcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply { timeInMillis = nowMs }
-        val dowUtc = utcCal.get(java.util.Calendar.DAY_OF_WEEK)
-        val hourUtc = utcCal.get(java.util.Calendar.HOUR_OF_DAY)
-        val isWeekend = (dowUtc == java.util.Calendar.FRIDAY && hourUtc >= 22) ||
-            dowUtc == java.util.Calendar.SATURDAY ||
-            (dowUtc == java.util.Calendar.SUNDAY && hourUtc < 22)
+        val marketStatus = GoldMarketHours.status(nowMs)
         return MadagascarClock(
             hour = mgaCal.get(java.util.Calendar.HOUR_OF_DAY),
             minute = mgaCal.get(java.util.Calendar.MINUTE),
             second = mgaCal.get(java.util.Calendar.SECOND),
-            isWeekendClosed = isWeekend
+            isWeekendClosed = marketStatus.isClosed
         )
     }
 
     fun currentStatus(nowMs: Long = System.currentTimeMillis()): ActiveSessionStatus {
+        val marketStatus = GoldMarketHours.status(nowMs)
+        if (marketStatus.isClosed) {
+            val remainingMs = marketStatus.reopenEpochMs?.let { (it - nowMs).coerceAtLeast(0L) } ?: 0L
+            return ActiveSessionStatus(
+                type = ForexSessionType.FERME,
+                nextChangeInMs = remainingMs,
+                nextSessionLabelFr = "Réouverture",
+                closureReasonFr = marketStatus.shortReasonFr,
+                isHoliday = marketStatus.isHoliday
+            )
+        }
+
         val utc = java.util.TimeZone.getTimeZone("UTC")
         val cal = java.util.Calendar.getInstance(utc).apply { timeInMillis = nowMs }
-        val dow = cal.get(java.util.Calendar.DAY_OF_WEEK)
         val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
         val minute = cal.get(java.util.Calendar.MINUTE)
         val second = cal.get(java.util.Calendar.SECOND)
         val minutesOfDay = hour * 60 + minute
-
-        val isWeekend = (dow == java.util.Calendar.FRIDAY && hour >= 22) ||
-            dow == java.util.Calendar.SATURDAY ||
-            (dow == java.util.Calendar.SUNDAY && hour < 22)
-
-        if (isWeekend) {
-            val target = java.util.Calendar.getInstance(utc).apply {
-                timeInMillis = nowMs
-                while (get(java.util.Calendar.DAY_OF_WEEK) != java.util.Calendar.SUNDAY) {
-                    add(java.util.Calendar.DAY_OF_YEAR, 1)
-                }
-                set(java.util.Calendar.HOUR_OF_DAY, 22)
-                set(java.util.Calendar.MINUTE, 0)
-                set(java.util.Calendar.SECOND, 0)
-                set(java.util.Calendar.MILLISECOND, 0)
-            }
-            return ActiveSessionStatus(
-                type = ForexSessionType.FERME,
-                nextChangeInMs = (target.timeInMillis - nowMs).coerceAtLeast(0L),
-                nextSessionLabelFr = "Asie"
-            )
-        }
 
         val (type, endHour, nextLabel) = when {
             hour in 0..6 -> Triple(ForexSessionType.ASIE, 7, "Londres")
@@ -625,7 +611,9 @@ object TradingSessionHelper {
         return ActiveSessionStatus(
             type = type,
             nextChangeInMs = (remainingSec * 1000L).coerceAtLeast(0L),
-            nextSessionLabelFr = nextLabel
+            nextSessionLabelFr = nextLabel,
+            closureReasonFr = if (marketStatus.isEarlyCloseWarning) marketStatus.shortReasonFr else null,
+            isHoliday = marketStatus.isEarlyCloseWarning
         )
     }
 

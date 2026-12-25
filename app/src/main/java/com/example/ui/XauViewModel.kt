@@ -16,6 +16,8 @@ import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.ForexSessionType
+import com.example.model.GoldMarketHours
+import com.example.model.GoldMarketStatus
 import com.example.model.GoldSpotQuote
 import com.example.model.MacroConfluenceSnapshot
 import com.example.model.MacroFactor
@@ -57,6 +59,7 @@ data class AurumUiState(
     val syncProgress: SyncProgress = SyncProgress.Idle,
     val isSpotPollingActive: Boolean = false,
     val isEcoWeekendPaused: Boolean = false,
+    val marketStatus: GoldMarketStatus = GoldMarketHours.status(),
     val isEcoMobileActive: Boolean = false,
     val isSniperActive: Boolean = false,
     val isCalendarRefreshing: Boolean = false,
@@ -138,7 +141,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasAppKey = settings.geminiApiKey.trim().isNotEmpty()
         val hasBuildKey = hasConfiguredBuildKey()
-        val weekendClosed = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
+        val marketStatus = GoldMarketHours.status(calendarEvents = base.events)
+        val marketClosed = marketStatus.isClosed
         val ecoMobileActive = settings.ecoMobileDataEnabled && repository.isMeteredMobileData()
 
         AurumUiState(
@@ -150,8 +154,9 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             goldQuote = base.quote,
             macroConfluence = base.confluence,
             syncProgress = progress,
-            isSpotPollingActive = flags.polling && !weekendClosed,
-            isEcoWeekendPaused = weekendClosed,
+            isSpotPollingActive = flags.polling && !marketClosed,
+            isEcoWeekendPaused = marketClosed,
+            marketStatus = marketStatus,
             isEcoMobileActive = ecoMobileActive,
             isSniperActive = flags.sniper,
             isCalendarRefreshing = flags.calendarRefreshing,
@@ -182,9 +187,17 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                 volumePercent = saved.notificationVolumePercent,
                 syncSystemStream = false
             )
+            XauCoreWidgetProvider.setEcoMobileDataEnabled(
+                context = getApplication(),
+                enabled = saved.ecoMobileDataEnabled
+            )
             XauCoreWidgetProvider.setAutoRefreshEnabled(
                 context = getApplication(),
                 enabled = saved.widgetAutoRefreshEnabled
+            )
+            XauNotificationHelper.syncReopenAlarm(
+                context = getApplication(),
+                enabled = saved.reopenAlertsEnabled
             )
         }
         refresh(forceSynthesis = false)
@@ -214,7 +227,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                                 delay(effectiveMinutes * 60_000L)
                                 if (_isForeground.value &&
-                                    TradingSessionHelper.currentStatus().type != ForexSessionType.FERME &&
+                                    !GoldMarketHours.isMarketClosed(calendarEvents = uiState.value.calendarEvents) &&
                                     repository.syncProgress.value == SyncProgress.Idle
                                 ) {
                                     performRefresh(forceSynthesis = false)
@@ -247,8 +260,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
                                     seconds
                                 }
                                 delay(effectiveSeconds * 1_000L)
-                                val isWeekend = TradingSessionHelper.currentStatus().type == ForexSessionType.FERME
-                                if (!isWeekend && repository.syncProgress.value == SyncProgress.Idle) {
+                                val isClosed = GoldMarketHours.isMarketClosed(calendarEvents = uiState.value.calendarEvents)
+                                if (!isClosed && repository.syncProgress.value == SyncProgress.Idle) {
                                     // Refresh DXY/US10Y/XAG/VIX every 3rd tick (~45-180s); key levels cached 10 min
                                     val includeConfluence = (tick % 3 == 0)
                                     repository.refreshSpotAndConfluenceOnly(includeConfluence)
@@ -272,7 +285,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         sniperLoopJob?.cancel()
         sniperLoopJob = viewModelScope.launch {
             while (isActive) {
-                if (_isForeground.value && repository.syncProgress.value == SyncProgress.Idle) {
+                val isClosed = GoldMarketHours.isMarketClosed(calendarEvents = uiState.value.calendarEvents)
+                if (_isForeground.value && !isClosed && repository.syncProgress.value == SyncProgress.Idle) {
                     val now = System.currentTimeMillis()
                     val pendingEvents = uiState.value.calendarEvents.filter { ev ->
                         ev.actual.isBlank() &&
@@ -386,7 +400,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             repository.settingsStore.setMacroAlertsEnabled(enabled)
             repository.syncAllAlarms(
                 macroEnabled = enabled,
-                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled
+                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled,
+                reopenEnabled = uiState.value.settings.reopenAlertsEnabled
             )
         }
     }
@@ -400,7 +415,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             repository.settingsStore.setSessionBriefingAlertsEnabled(enabled)
             repository.syncAllAlarms(
                 macroEnabled = uiState.value.settings.macroAlertsEnabled,
-                briefingEnabled = enabled
+                briefingEnabled = enabled,
+                reopenEnabled = uiState.value.settings.reopenAlertsEnabled
             )
         }
     }
@@ -418,7 +434,28 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setEcoMobileDataEnabled(enabled: Boolean) {
-        viewModelScope.launch { repository.settingsStore.setEcoMobileDataEnabled(enabled) }
+        viewModelScope.launch {
+            repository.settingsStore.setEcoMobileDataEnabled(enabled)
+            XauCoreWidgetProvider.setEcoMobileDataEnabled(
+                context = getApplication(),
+                enabled = enabled
+            )
+        }
+    }
+
+    fun setSpreadAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.settingsStore.setSpreadAlertsEnabled(enabled) }
+    }
+
+    fun setSpreadAlertThresholdUsd(thresholdUsd: Double) {
+        viewModelScope.launch { repository.settingsStore.setSpreadAlertThresholdUsd(thresholdUsd) }
+    }
+
+    fun setReopenAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsStore.setReopenAlertsEnabled(enabled)
+            XauNotificationHelper.syncReopenAlarm(getApplication(), enabled)
+        }
     }
 
     fun setCustomPriceAlert(price: Double?, above: Boolean) {
@@ -439,7 +476,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             )
             repository.syncAllAlarms(
                 macroEnabled = uiState.value.settings.macroAlertsEnabled,
-                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled
+                briefingEnabled = uiState.value.settings.sessionBriefingAlertsEnabled,
+                reopenEnabled = uiState.value.settings.reopenAlertsEnabled
             )
         }
     }

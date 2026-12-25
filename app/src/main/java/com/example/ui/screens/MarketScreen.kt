@@ -34,12 +34,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.SyncProgress
+import com.example.model.GoldTechnicals
 import com.example.model.XauConfluenceCalculator
 import com.example.ui.AurumUiState
 import com.example.ui.components.ConfluenceMeterCard
+import com.example.ui.components.DistancesAndRoundNumbersCard
+import com.example.ui.components.H1TechnicalsCard
 import com.example.ui.components.IntradayGoldChartCard
 import com.example.ui.components.KeyLevelsCard
 import com.example.ui.components.MacroConfluenceRow
+import com.example.ui.components.MacroDivergenceCard
+import com.example.ui.components.MarketStatusBanner
 import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
 
@@ -63,6 +68,13 @@ fun MarketScreen(
     val confluenceScore = remember(uiState.synthesis, uiState.goldQuote, uiState.macroConfluence) {
         XauConfluenceCalculator.evaluate(
             synthesis = uiState.synthesis,
+            goldQuote = uiState.goldQuote,
+            confluence = uiState.macroConfluence
+        )
+    }
+
+    val divergenceInsight = remember(uiState.goldQuote, uiState.macroConfluence) {
+        GoldTechnicals.detectMacroDivergence(
             goldQuote = uiState.goldQuote,
             confluence = uiState.macroConfluence
         )
@@ -112,6 +124,12 @@ fun MarketScreen(
                 }
             }
 
+            if (uiState.marketStatus.isClosed || uiState.marketStatus.isEarlyCloseWarning) {
+                item {
+                    MarketStatusBanner(status = uiState.marketStatus)
+                }
+            }
+
             if (isExpandedWidth) {
                 item {
                     Row(
@@ -130,6 +148,7 @@ fun MarketScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             ConfluenceMeterCard(confluenceScore = confluenceScore)
+                            MacroDivergenceCard(insight = divergenceInsight)
                             MacroConfluenceRow(confluence = uiState.macroConfluence)
                             MacroLegendCard()
                         }
@@ -207,6 +226,11 @@ fun MarketScreen(
                                 ConfluenceMeterCard(confluenceScore = confluenceScore)
                             }
                         }
+                        if (divergenceInsight != null) {
+                            item(key = "market_macro_divergence") {
+                                MacroDivergenceCard(insight = divergenceInsight)
+                            }
+                        }
                         item(key = "market_macro_grid") {
                             MacroConfluenceRow(confluence = uiState.macroConfluence)
                         }
@@ -223,8 +247,12 @@ fun MarketScreen(
 @Composable
 private fun LevelsAndChartSection(uiState: AurumUiState) {
     val levels = uiState.macroConfluence?.keyLevels
+    val spot = uiState.goldQuote?.price
     val hasChart = (levels?.intradayBars?.size ?: 0) >= 4
     val hasLevels = levels?.hasAnyLevel == true
+    val h1Technicals = remember(levels, spot) {
+        GoldTechnicals.computeH1Technicals(levels = levels, liveSpot = spot)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (hasChart) {
@@ -233,13 +261,22 @@ private fun LevelsAndChartSection(uiState: AurumUiState) {
                 goldQuote = uiState.goldQuote
             )
         }
+        if (h1Technicals != null) {
+            H1TechnicalsCard(technicals = h1Technicals)
+        }
         if (hasLevels) {
             KeyLevelsCard(
                 levels = levels,
                 goldQuote = uiState.goldQuote
             )
         }
-        if (!hasChart && !hasLevels) {
+        if (spot != null || hasLevels) {
+            DistancesAndRoundNumbersCard(
+                spot = spot,
+                levels = levels
+            )
+        }
+        if (!hasChart && !hasLevels && h1Technicals == null) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = MaterialTheme.shapes.medium,

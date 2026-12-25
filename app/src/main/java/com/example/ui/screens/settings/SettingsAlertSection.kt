@@ -73,6 +73,9 @@ fun SettingsAlertSection(
     onToggleLevelBreakAlerts: (Boolean) -> Unit,
     onToggleSpikeAlerts: (Boolean) -> Unit,
     onSelectSpikeThreshold: (Double) -> Unit,
+    onToggleSpreadAlerts: (Boolean) -> Unit,
+    onSelectSpreadThreshold: (Double) -> Unit,
+    onToggleReopenAlerts: (Boolean) -> Unit,
     onSaveCustomPriceAlert: (Double?, Boolean) -> Unit,
     onSetNotificationSound: (String, String) -> Unit,
     onSetNotificationVolume: (Int) -> Unit,
@@ -194,6 +197,46 @@ fun SettingsAlertSection(
                         }
                     }
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AlertToggleRow(
+                        title = "Alerte spread anormal",
+                        subtitle = "0 Ko extra : prévient si l'écart Bid/Ask Swissquote dépasse le seuil (pause 5 min).",
+                        checked = uiState.settings.spreadAlertsEnabled,
+                        testTag = "spread_alerts_switch",
+                        onToggle = { enabled ->
+                            if (enabled) requestThenRun { onToggleSpreadAlerts(true) }
+                            else onToggleSpreadAlerts(false)
+                        }
+                    )
+                    if (uiState.settings.spreadAlertsEnabled) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0.50, 0.80, 1.20, 1.80).forEach { thr ->
+                                val isSelected = kotlin.math.abs(uiState.settings.spreadAlertThresholdUsd - thr) < 0.01
+                                val tagSuffix = String.format(Locale.US, "%.2f", thr).replace(".", "_")
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { onSelectSpreadThreshold(thr) },
+                                    label = { Text(String.format(Locale.US, "%.2f $", thr)) },
+                                    modifier = Modifier.testTag("spread_threshold_$tagSuffix")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                AlertToggleRow(
+                    title = "Rappel réouverture (15 min avant)",
+                    subtitle = "Alarme locale avant la reprise du marché après un week-end ou un jour férié.",
+                    checked = uiState.settings.reopenAlertsEnabled,
+                    testTag = "reopen_alerts_switch",
+                    onToggle = { enabled ->
+                        if (enabled) requestThenRun { onToggleReopenAlerts(true) }
+                        else onToggleReopenAlerts(false)
+                    }
+                )
             }
         }
 

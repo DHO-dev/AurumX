@@ -20,6 +20,8 @@ import com.example.MainActivity
 import com.example.R
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
+import com.example.model.GoldMarketHours
+import com.example.model.GoldMarketStatus
 import com.example.model.NewsArticle
 import java.util.Calendar
 import java.util.TimeZone
@@ -51,9 +53,11 @@ object XauNotificationHelper {
     private val SNIPER_OFFSETS_MS = longArrayOf(15_000L, 60_000L, 180_000L)
     private const val REQ_CODE_LONDON = 9101
     private const val REQ_CODE_NY = 9102
+    private const val REQ_CODE_REOPEN = 9103
     private const val PREFS_NAME = "xau_alert_prefs"
     private const val KEY_SCHEDULED_IDS = "scheduled_macro_req_codes"
     private const val KEY_NOTIFIED_SNIPER_IDS = "notified_sniper_event_ids"
+    private const val KEY_LAST_CLOSED_NOTIFIED_DAY = "last_market_closed_notified_day"
     private const val KEY_SOUND_URI = "notification_sound_uri"
     private const val KEY_CHANNEL_VERSION = "notification_channel_version"
     private const val KEY_LAST_CREATED_VERSION = "last_created_channel_version"
@@ -345,6 +349,33 @@ object XauNotificationHelper {
         }
     }
 
+    /**
+     * Sends at most ONE notification per Madagascar calendar day when the Gold market
+     * is closed for a holiday or weekend, preventing spam while keeping the trader informed.
+     */
+    fun notifyMarketClosedOnce(context: Context, status: GoldMarketStatus) {
+        if (!status.isClosed || !hasNotificationPermission(context)) return
+        val dayKey = status.closureDayKeyEat
+        if (dayKey.isBlank()) return
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getString(KEY_LAST_CLOSED_NOTIFIED_DAY, "") == dayKey) return
+
+        val title = if (status.isHoliday) {
+            "Marché Or fermé — ${status.shortReasonFr}"
+        } else {
+            "Marché Or fermé — Week-end"
+        }
+        val body = "${status.detailFr} Aucune analyse IA ne sera lancée jusqu'à la réouverture."
+        showNotification(
+            context = context,
+            channelId = CHANNEL_BRIEFING,
+            notificationId = 9199,
+            title = title,
+            body = body
+        )
+        prefs.edit().putString(KEY_LAST_CLOSED_NOTIFIED_DAY, dayKey).apply()
+    }
+
     fun syncMacroEventAlarms(
         context: Context,
         events: List<EconomicEvent>,
@@ -493,6 +524,49 @@ object XauNotificationHelper {
             title = "Ouverture New York — Briefing XAUUSD",
             body = "Le chevauchement Londres–NY approche. Vérifiez DXY, US10Y et les annonces USD avant d'entrer en position."
         )
+    }
+
+    /**
+     * Schedules a single reminder 15 minutes before XAUUSD reopens after a weekend or holiday.
+     */
+    fun syncReopenAlarm(context: Context, enabled: Boolean) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val cancelPi = PendingIntent.getBroadcast(
+            context,
+            REQ_CODE_REOPEN,
+            Intent(context, XauAlertReceiver::class.java),
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (cancelPi != null) {
+            alarmManager.cancel(cancelPi)
+            cancelPi.cancel()
+        }
+        if (!enabled || !hasNotificationPermission(context)) return
+
+        val now = System.currentTimeMillis()
+        val status = GoldMarketHours.status(now)
+        if (!status.isClosed) return
+        val reopenMs = status.reopenEpochMs ?: return
+        val triggerAt = reopenMs - LEAD_TIME_MS
+        if (triggerAt <= now + 5_000L) return
+
+        ensureChannels(context)
+        val intent = Intent(context, XauAlertReceiver::class.java).apply {
+            putExtra(EXTRA_CHANNEL_ID, CHANNEL_BRIEFING)
+            putExtra(EXTRA_NOTIFICATION_ID, REQ_CODE_REOPEN)
+            putExtra(EXTRA_TITLE, "Réouverture XAUUSD dans 15 min")
+            putExtra(
+                EXTRA_BODY,
+                "Le marché de l'or rouvre à ${status.reopenLabelEat} (${status.shortReasonFr} terminé). Ouvrez XauCore pour relancer l'analyse."
+            )
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REQ_CODE_REOPEN,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
     }
 
     fun scheduleNextWeekdayBriefing(

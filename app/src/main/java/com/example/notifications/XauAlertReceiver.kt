@@ -13,6 +13,7 @@ import com.example.data.local.LocalSnapshotCache
 import com.example.data.local.SourceHealthEntity
 import com.example.data.remote.MarketFeedClient
 import com.example.model.DirectionalBias
+import com.example.model.GoldMarketHours
 import com.example.model.MacroSurpriseEvaluator
 import com.example.model.SourceAvailability
 import com.example.widget.XauCoreWidgetProvider
@@ -31,7 +32,14 @@ class XauAlertReceiver : BroadcastReceiver() {
         val title = intent.getStringExtra(XauNotificationHelper.EXTRA_TITLE) ?: "Alerte XauCore"
         val body = intent.getStringExtra(XauNotificationHelper.EXTRA_BODY).orEmpty()
 
-        if (body.isNotBlank()) {
+        val briefingType = intent.getStringExtra(XauNotificationHelper.EXTRA_BRIEFING_TYPE)
+        val marketStatus = GoldMarketHours.status()
+
+        if (!briefingType.isNullOrBlank() && marketStatus.isClosed) {
+            // Do not send a London/NY opening briefing on a holiday or weekend close;
+            // send a single clear market-closed notice instead.
+            XauNotificationHelper.notifyMarketClosedOnce(context, marketStatus)
+        } else if (body.isNotBlank()) {
             XauNotificationHelper.showNotification(
                 context = context,
                 channelId = channelId,
@@ -41,7 +49,6 @@ class XauAlertReceiver : BroadcastReceiver() {
             )
         }
 
-        val briefingType = intent.getStringExtra(XauNotificationHelper.EXTRA_BRIEFING_TYPE)
         if (!briefingType.isNullOrBlank()) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             when (briefingType) {
@@ -70,6 +77,7 @@ class XauAlertReceiver : BroadcastReceiver() {
     }
 
     private fun handleSniperCheck(appContext: Context, intent: Intent) {
+        if (GoldMarketHours.isMarketClosed()) return
         val targetId = intent.getStringExtra(XauNotificationHelper.EXTRA_SNIPER_EVENT_ID).orEmpty()
         if (targetId.isBlank()) return
         if (XauNotificationHelper.hasNotifiedSniperEvent(appContext, targetId)) return

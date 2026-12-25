@@ -42,6 +42,7 @@ import com.example.R
 import com.example.data.remote.XauCalendarFilter
 import com.example.data.repository.SyncProgress
 import com.example.model.EventImpact
+import com.example.model.GoldMarketHours
 import com.example.model.SourceAvailability
 import com.example.ui.AurumUiState
 import com.example.ui.components.CalendarDayTableHeader
@@ -51,6 +52,7 @@ import com.example.ui.components.NewsLockoutBanner
 import com.example.ui.components.NextCatalystLiveBanner
 import com.example.ui.components.TimeFormatters
 import com.example.ui.components.TradingEconomicsEventRow
+import com.example.ui.components.UpcomingHolidaysCard
 import com.example.ui.theme.LocalMarketColors
 import kotlinx.coroutines.delay
 
@@ -384,6 +386,11 @@ fun CalendarScreen(
 
                 item(key = "macro_surprise_history") {
                     MacroSurpriseHistoryCard(events = xauEvents)
+                }
+
+                item(key = "upcoming_gold_holidays") {
+                    val upcomingHolidays = remember { GoldMarketHours.upcomingHolidays(limit = 5) }
+                    UpcomingHolidaysCard(holidays = upcomingHolidays)
                 }
             }
         }

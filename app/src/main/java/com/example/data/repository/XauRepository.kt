@@ -25,6 +25,7 @@ import com.example.data.remote.XauCalendarFilter
 import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
+import com.example.model.GoldMarketHours
 import com.example.model.GoldSpotQuote
 import com.example.model.KeyMarketLevels
 import com.example.model.MacroConfluenceSnapshot
@@ -125,6 +126,7 @@ class XauRepository(
     private val triggeredLevelAlerts = mutableSetOf<String>()
     private val recentSpotTicks = ArrayDeque<Pair<Long, Double>>()
     private var lastSpikeAlertMs: Long = 0L
+    private var lastSpreadAlertMs: Long = 0L
     private var previousSpotPrice: Double? = null
 
     init {
@@ -147,6 +149,7 @@ class XauRepository(
      */
     suspend fun refreshSpotAndConfluenceOnly(includeConfluence: Boolean = true) {
         if (!isNetworkAvailable()) return
+        if (GoldMarketHours.isMarketClosed()) return
         val currentSettings = settingsStore.settings.first()
         val now = System.currentTimeMillis()
         val cachedLevels = _macroConfluence.value?.keyLevels
@@ -194,6 +197,7 @@ class XauRepository(
      */
     suspend fun refreshCalendarSniperOnly() {
         if (!isNetworkAvailable()) return
+        if (GoldMarketHours.isMarketClosed()) return
         val currentSettings = settingsStore.settings.first()
         if (NewsSourceCatalog.calendarSource.id in currentSettings.disabledSourceIds) return
         coroutineScope {
@@ -304,12 +308,14 @@ class XauRepository(
 
     suspend fun syncAllAlarms(
         macroEnabled: Boolean,
-        briefingEnabled: Boolean
+        briefingEnabled: Boolean,
+        reopenEnabled: Boolean = true
     ) {
         val events = dao.getCalendarEventsSnapshot().map { it.toDomain() }
             .filter { XauCalendarFilter.isImpactfulForXau(it.country, it.title, it.impact) }
         XauNotificationHelper.syncMacroEventAlarms(context, events, macroEnabled)
         XauNotificationHelper.syncSessionBriefingAlarms(context, briefingEnabled)
+        XauNotificationHelper.syncReopenAlarm(context, reopenEnabled)
     }
 
     private fun isNetworkAvailable(): Boolean {
@@ -330,6 +336,22 @@ class XauRepository(
     }
 
     suspend fun refreshAll(forceReanalyzeSynthesis: Boolean = false): RefreshOutcome {
+        val now = System.currentTimeMillis()
+        val cachedCalForHoliday = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+        val marketStatus = GoldMarketHours.status(now, cachedCalForHoliday)
+        if (marketStatus.isClosed) {
+            val currentSettings = settingsStore.settings.first()
+            if (currentSettings.sessionBriefingAlertsEnabled || currentSettings.macroAlertsEnabled) {
+                XauNotificationHelper.notifyMarketClosedOnce(context, marketStatus)
+            }
+            XauNotificationHelper.syncReopenAlarm(context, currentSettings.reopenAlertsEnabled)
+            syncHomeWidget()
+            return RefreshOutcome(
+                newArticlesAnalyzed = 0,
+                networkWarning = "Marché Or fermé (${marketStatus.shortReasonFr}) — aucune analyse IA ni collecte lancée. Réouverture : ${marketStatus.reopenLabelEat}."
+            )
+        }
+
         if (!isNetworkAvailable()) {
             return RefreshOutcome(
                 newArticlesAnalyzed = 0,
@@ -339,7 +361,6 @@ class XauRepository(
 
         val currentSettings = settingsStore.settings.first()
         val effectiveApiKey = resolveEffectiveApiKey(currentSettings.geminiApiKey)
-        val now = System.currentTimeMillis()
         _syncProgress.value = SyncProgress.FetchingFeeds
 
         return try {
@@ -734,6 +755,12 @@ class XauRepository(
     }
 
     suspend fun analyzeSingleArticle(article: NewsArticle): String? {
+        val now = System.currentTimeMillis()
+        val cachedCal = dao.getCalendarEventsSnapshot().map { it.toDomain() }
+        val marketStatus = GoldMarketHours.status(now, cachedCal)
+        if (marketStatus.isClosed) {
+            return "Marché Or fermé (${marketStatus.shortReasonFr}) — analyse IA en pause jusqu'à la réouverture (${marketStatus.reopenLabelEat})."
+        }
         if (!isNetworkAvailable()) return "Connexion réseau requise pour l'analyse IA."
         val currentSettings = settingsStore.settings.first()
         val effectiveApiKey = resolveEffectiveApiKey(currentSettings.geminiApiKey)
@@ -770,6 +797,7 @@ class XauRepository(
         triggeredLevelAlerts.clear()
         recentSpotTicks.clear()
         lastSpikeAlertMs = 0L
+        lastSpreadAlertMs = 0L
         previousSpotPrice = null
         syncHomeWidget()
     }
@@ -883,6 +911,24 @@ class XauRepository(
                 )
             }
         }
+
+        // Abnormal live spread alert (0 extra bytes — reuses Swissquote Bid/Ask)
+        val bid = quote.bid
+        val ask = quote.ask
+        if (settings.spreadAlertsEnabled && bid != null && ask != null && ask >= bid &&
+            (nowMs - lastSpreadAlertMs) >= SPREAD_COOLDOWN_MS
+        ) {
+            val spreadUsd = ask - bid
+            if (spreadUsd >= settings.spreadAlertThresholdUsd) {
+                lastSpreadAlertMs = nowMs
+                XauNotificationHelper.notifyPriceLevelAlert(
+                    context = context,
+                    alertId = "SPREAD_$nowMs",
+                    title = "Spread XAUUSD élargi : $${String.format(Locale.US, "%.2f", spreadUsd)}",
+                    body = "Spread supérieur à votre seuil ($${String.format(Locale.US, "%.2f", settings.spreadAlertThresholdUsd)}). Bid ${String.format(Locale.US, "%.2f", bid)} / Ask ${String.format(Locale.US, "%.2f", ask)} (${TimeFormatters.formatClockTimeEat(nowMs)})."
+                )
+            }
+        }
     }
 
     private suspend fun syncHomeWidget() {
@@ -966,6 +1012,7 @@ class XauRepository(
     private companion object {
         const val SPIKE_WINDOW_MS = 2 * 60 * 1000L
         const val SPIKE_COOLDOWN_MS = 3 * 60 * 1000L
+        const val SPREAD_COOLDOWN_MS = 5 * 60 * 1000L
         val MAJOR_CALENDAR_REGEX = Regex(
             pattern = "\\b(nfp|non-farm|payroll|cpi|pce|fomc|fed|powell|rate|ppi|gdp|ism|retail sales|unemployment|ecb|lagarde|boe|bailey|boj|ueda)\\b",
             options = setOf(RegexOption.IGNORE_CASE)
