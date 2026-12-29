@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.aistudio.xauscalp.desktop"
-version = "1.0.0"
+version = "1.0.1"
 
 kotlin {
     jvmToolchain(17)
@@ -38,22 +38,23 @@ compose.desktop {
         mainClass = "com.example.desktop.MainKt"
 
         nativeDistributions {
-            targetFormats(TargetFormat.Exe, TargetFormat.Msi)
+            targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "XauCore"
-            packageVersion = "1.0.0"
-            description = "Terminal d'analyse fondamentale et scalping XAUUSD (Or)"
+            packageVersion = "1.0.1"
+            // ASCII-only description avoids JDK 17 jpackage/WiX XML corruption on Windows 10
+            description = "Terminal analyse fondamentale XAUUSD"
             vendor = "XauCore"
-            copyright = "XauCore"
+            copyright = "Copyright XauCore"
 
-            // Required JRE modules so HTTPS (TLS/EC), XML RSS parsing, and Desktop Tray work cleanly
-            modules("java.desktop", "java.xml", "java.logging", "jdk.crypto.ec", "jdk.crypto.cryptoki")
+            // Include all JDK modules so HTTPS TLS, Windows cert store (mscapi), locales, XML and Tray never crash
+            includeAllModules = true
 
             windows {
                 menuGroup = "XauCore"
                 shortcut = true
-                dirChooser = true
+                dirChooser = false
                 perUserInstall = true
-                upgradeUuid = "8d3e4b2a-9c51-4e6f-a1b2-3d4e5f6a7b8c"
+                upgradeUuid = "c7a1f4e8-2b93-4d6e-9f05-6a8c1d3e5f72"
                 val icoFile = project.file("src/main/resources/xaucore.ico")
                 if (icoFile.exists()) {
                     iconFile.set(icoFile)

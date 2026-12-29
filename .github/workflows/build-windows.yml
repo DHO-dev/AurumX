@@ -20,7 +20,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17 (required for jpackage .exe)
+      - name: Set up JDK 17 (required for Compose Desktop packaging)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -31,30 +31,71 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Prepare bull logo icon (.png & .ico)
+      - name: Prepare square Windows 10 compatible bull icon (.png & .ico)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "desktop/src/main/resources" | Out-Null
           if (Test-Path "app/src/main/res/drawable/xaucore_bull_fg.png") {
             Copy-Item "app/src/main/res/drawable/xaucore_bull_fg.png" "desktop/src/main/resources/xaucore_bull.png" -Force
             python -m pip install --quiet pillow
-            python -c "from PIL import Image; img = Image.open('desktop/src/main/resources/xaucore_bull.png').convert('RGBA'); img.save('desktop/src/main/resources/xaucore.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+            python -c "from PIL import Image; s=Image.open('desktop/src/main/resources/xaucore_bull.png').convert('RGBA'); m=max(s.width,s.height,256); c=Image.new('RGBA',(m,m),(0,0,0,0)); c.paste(s,((m-s.width)//2,(m-s.height)//2),s); c=c.resize((256,256),Image.Resampling.LANCZOS); c.save('desktop/src/main/resources/xaucore.ico',format='ICO',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
           }
 
-      - name: Build Windows Installer (.exe)
-        run: gradle -p desktop packageExe --no-daemon
+      - name: Build Windows App Image (all JDK modules included)
+        run: gradle -p desktop createDistributable --no-daemon
 
-      - name: Upload Windows Installer (.exe)
+      - name: Build Windows MSI Installer (optional alternative)
+        continue-on-error: true
+        run: gradle -p desktop packageMsi --no-daemon
+
+      - name: Verify distributable app image
+        shell: pwsh
+        run: |
+          $exe = "desktop/build/compose/binaries/main/app/XauCore/XauCore.exe"
+          if (-not (Test-Path $exe)) { throw "XauCore.exe missing in app image!" }
+          $len = (Get-Item $exe).Length
+          Write-Host "App image ready: $exe ($len bytes)"
+
+      - name: Build Windows 10/11 Setup EXE with Inno Setup 6
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) {
+              $iscc = $cmd.Source
+            } else {
+              Write-Host "Installing Inno Setup 6 via Chocolatey..."
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install attempt" }
+          New-Item -ItemType Directory -Force -Path "desktop/build/installer" | Out-Null
+          $args = @()
+          if (Test-Path "desktop/src/main/resources/xaucore.ico") {
+            $args += "/DHAS_ICON"
+          }
+          $args += "desktop/installer/xaucore.iss"
+          & $iscc @args
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with code $LASTEXITCODE" }
+          Get-ChildItem "desktop/build/installer/*.exe" | Format-Table Name, Length
+
+      - name: Upload Windows Setup EXE (recommended)
         uses: actions/upload-artifact@v4
         with:
           name: XauCore-windows-exe
-          path: desktop/build/compose/binaries/main/exe/*.exe
+          path: desktop/build/installer/*.exe
           if-no-files-found: error
 
-      - name: Build Portable App Image (no installer needed)
-        run: gradle -p desktop createDistributable --no-daemon
+      - name: Upload Windows MSI Installer (alternative)
+        uses: actions/upload-artifact@v4
+        with:
+          name: XauCore-windows-msi
+          path: desktop/build/compose/binaries/main/msi/*.msi
+          if-no-files-found: warn
 
-      - name: Zip Portable Windows App
+      - name: Zip Portable Windows App (zero installation required)
         shell: pwsh
         run: |
           Compress-Archive -Path "desktop/build/compose/binaries/main/app/XauCore/*" -DestinationPath "XauCore-Windows-Portable.zip" -Force
