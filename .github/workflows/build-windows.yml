@@ -1,0 +1,67 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'desktop/**'
+      - 'app/src/main/java/com/example/model/**'
+      - 'app/src/main/res/drawable/xaucore_bull_fg.png'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (required for jpackage .exe)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Prepare bull logo icon (.png & .ico)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "desktop/src/main/resources" | Out-Null
+          if (Test-Path "app/src/main/res/drawable/xaucore_bull_fg.png") {
+            Copy-Item "app/src/main/res/drawable/xaucore_bull_fg.png" "desktop/src/main/resources/xaucore_bull.png" -Force
+            python -m pip install --quiet pillow
+            python -c "from PIL import Image; img = Image.open('desktop/src/main/resources/xaucore_bull.png').convert('RGBA'); img.save('desktop/src/main/resources/xaucore.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+          }
+
+      - name: Build Windows Installer (.exe)
+        run: gradle -p desktop packageExe --no-daemon
+
+      - name: Upload Windows Installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: XauCore-windows-exe
+          path: desktop/build/compose/binaries/main/exe/*.exe
+          if-no-files-found: error
+
+      - name: Build Portable App Image (no installer needed)
+        run: gradle -p desktop createDistributable --no-daemon
+
+      - name: Zip Portable Windows App
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "desktop/build/compose/binaries/main/app/XauCore/*" -DestinationPath "XauCore-Windows-Portable.zip" -Force
+
+      - name: Upload Portable Windows ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: XauCore-windows-portable
+          path: XauCore-Windows-Portable.zip
+          if-no-files-found: error
