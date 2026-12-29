@@ -180,7 +180,7 @@ object DesktopSnapshotCache {
         l.todayLow?.let { put("todayLow", it) }
         l.adrUsd?.let { put("adrUsd", it) }
         val bars = JSONArray()
-        l.intradayBars.takeLast(60).forEach { b ->
+        l.intradayBars.takeLast(64).forEach { b ->
             bars.put(
                 JSONObject()
                     .put("t", b.timestampMs)
@@ -350,6 +350,11 @@ object DesktopSnapshotCache {
         put("category", e.category)
         put("feedProvider", e.feedProvider)
         put("updatedAtEpochMs", e.updatedAtEpochMs)
+        e.aiBias?.let { put("aiBias", it.name) }
+        put("aiConviction", e.aiConviction)
+        put("aiSummaryFr", e.aiSummaryFr)
+        put("aiScenarioFr", e.aiScenarioFr)
+        put("isAiAnalyzed", e.isAiAnalyzed)
     }
 
     private fun decodeEvent(o: JSONObject): EconomicEvent? {
@@ -365,6 +370,11 @@ object DesktopSnapshotCache {
             forecast = o.optString("forecast", ""),
             previous = o.optString("previous", ""),
             actual = o.optString("actual", ""),
+            aiBias = o.optString("aiBias", "").takeIf { it.isNotBlank() }?.let { DirectionalBias.fromRaw(it) },
+            aiConviction = o.optInt("aiConviction", 0).coerceIn(0, 100),
+            aiSummaryFr = o.optString("aiSummaryFr", ""),
+            aiScenarioFr = o.optString("aiScenarioFr", ""),
+            isAiAnalyzed = o.optBoolean("isAiAnalyzed", false),
             revisedPrevious = o.optString("revisedPrevious", ""),
             period = o.optString("period", ""),
             source = o.optString("source", ""),

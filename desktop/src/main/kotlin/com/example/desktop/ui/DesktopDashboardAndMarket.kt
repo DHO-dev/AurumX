@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +43,7 @@ import com.example.desktop.ui.theme.LocalMarketColors
 import com.example.desktop.ui.theme.MonoFontFamily
 import com.example.model.DivergenceSeverity
 import com.example.model.EventImpact
+import com.example.model.GoldMarketHours
 import com.example.model.GoldTechnicals
 import com.example.model.H1TrendLabel
 import com.example.model.MacroQuote
@@ -50,6 +53,7 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopDashboardView(
     state: DesktopUiState,
@@ -73,6 +77,10 @@ fun DesktopDashboardView(
         XauConfluenceCalculator.evaluate(state.synthesis, state.goldQuote, state.confluence)
     }
 
+    val holidayHint = remember(nowMs / 60_000L) {
+        if (!state.marketStatus.isClosed) GoldMarketHours.upcomingHolidayWidgetHint(nowMs) else null
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 1000.dp
 
@@ -83,6 +91,16 @@ fun DesktopDashboardView(
         ) {
             if (state.marketStatus.isClosed || state.marketStatus.isEarlyCloseWarning) {
                 item { DesktopMarketStatusBanner(state.marketStatus) }
+            } else if (holidayHint != null) {
+                item {
+                    DesktopCard(borderColor = mc.goldAccent.copy(alpha = 0.5f), containerColor = mc.goldContainer) {
+                        Text(
+                            text = "INFO JOUR FÉRIÉ À VENIR • $holidayHint",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = mc.goldAccent
+                        )
+                    }
+                }
             }
 
             // Top Cockpit (2-col on wide screens, 1-col on compact laptops)
@@ -166,6 +184,31 @@ fun DesktopDashboardView(
                                             }
                                             Text(syn.intradayBriefFr.ifBlank { "Conviction ${syn.intradayConviction}%" }, style = MaterialTheme.typography.bodySmall)
                                         }
+                                    }
+                                }
+                                if (syn.drivers.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        syn.drivers.take(6).forEach { drv ->
+                                            BiasPill(drv.bias, "${drv.factor.shortTag}: ${drv.bias.shortFr}")
+                                        }
+                                    }
+                                }
+                                if (syn.scalpingRiskAlertFr.isNotBlank()) {
+                                    Surface(
+                                        Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = mc.bearishContainer,
+                                        border = BorderStroke(1.dp, mc.bearish.copy(alpha = 0.45f))
+                                    ) {
+                                        Text(
+                                            text = "Risque : ${syn.scalpingRiskAlertFr}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = mc.bearish,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                        )
                                     }
                                 }
                             } else {

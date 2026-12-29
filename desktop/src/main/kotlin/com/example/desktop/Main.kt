@@ -1,6 +1,7 @@
 package com.example.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -94,6 +100,7 @@ fun main() {
             val state by controller.uiState.collectAsState()
             var windowVisible by remember { mutableStateOf(true) }
             var restoreToken by remember { mutableStateOf(0) }
+            var currentTab by remember { mutableStateOf(DesktopTab.DASHBOARD) }
             val appIcon = remember { DesktopNotifier.loadAppImage().toPainter() }
 
             val windowTitle = remember(state.goldQuote, state.marketStatus) {
@@ -140,7 +147,23 @@ fun main() {
                 visible = windowVisible,
                 title = windowTitle,
                 icon = appIcon,
-                state = WindowState(size = DpSize(1200.dp, 780.dp))
+                state = WindowState(size = DpSize(1200.dp, 780.dp)),
+                onPreviewKeyEvent = { ev ->
+                    if (ev.type == KeyEventType.KeyDown) {
+                        when {
+                            ev.key == Key.F5 || (ev.isCtrlPressed && ev.key == Key.R) -> {
+                                controller.refreshAll(forceSynthesis = false)
+                                true
+                            }
+                            ev.isCtrlPressed && ev.key == Key.One -> { currentTab = DesktopTab.DASHBOARD; true }
+                            ev.isCtrlPressed && ev.key == Key.Two -> { currentTab = DesktopTab.MARKET; true }
+                            ev.isCtrlPressed && ev.key == Key.Three -> { currentTab = DesktopTab.NEWS; true }
+                            ev.isCtrlPressed && ev.key == Key.Four -> { currentTab = DesktopTab.CALENDAR; true }
+                            ev.isCtrlPressed && ev.key == Key.Five -> { currentTab = DesktopTab.SETTINGS; true }
+                            else -> false
+                        }
+                    } else false
+                }
             ) {
                 window.minimumSize = Dimension(880, 620)
                 LaunchedEffect(restoreToken) {
@@ -151,7 +174,12 @@ fun main() {
                     }
                 }
                 XauCoreDesktopTheme(darkTheme = state.settings.darkTheme) {
-                    XauCoreDesktopApp(controller = controller, state = state)
+                    XauCoreDesktopApp(
+                        controller = controller,
+                        state = state,
+                        currentTab = currentTab,
+                        onSelectTab = { currentTab = it }
+                    )
                 }
             }
         }
@@ -164,10 +192,11 @@ fun main() {
 @Composable
 private fun XauCoreDesktopApp(
     controller: XauDesktopController,
-    state: DesktopUiState
+    state: DesktopUiState,
+    currentTab: DesktopTab,
+    onSelectTab: (DesktopTab) -> Unit
 ) {
     val mc = LocalMarketColors.current
-    var currentTab by remember { mutableStateOf(DesktopTab.DASHBOARD) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -190,7 +219,7 @@ private fun XauCoreDesktopApp(
                     val selected = currentTab == tab
                     NavigationRailItem(
                         selected = selected,
-                        onClick = { currentTab = tab },
+                        onClick = { onSelectTab(tab) },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
                         label = { Text(tab.label, maxLines = 1) },
                         colors = NavigationRailItemDefaults.colors(
@@ -232,10 +261,11 @@ private fun XauCoreDesktopApp(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.errorMessage?.let { err ->
                                 Text(
-                                    text = err.take(55),
+                                    text = "${err.take(55)} ×",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = mc.bearish,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    modifier = Modifier.clickable { controller.dismissError() }
                                 )
                             }
                             FilterChip(
@@ -279,16 +309,17 @@ private fun XauCoreDesktopApp(
                         DesktopTab.DASHBOARD -> DesktopDashboardView(
                             state = state,
                             onRefresh = { controller.refreshAll(forceSynthesis = it) },
-                            onOpenNews = { currentTab = DesktopTab.NEWS },
-                            onOpenCalendar = { currentTab = DesktopTab.CALENDAR },
-                            onOpenMarket = { currentTab = DesktopTab.MARKET },
-                            onOpenSettings = { currentTab = DesktopTab.SETTINGS }
+                            onOpenNews = { onSelectTab(DesktopTab.NEWS) },
+                            onOpenCalendar = { onSelectTab(DesktopTab.CALENDAR) },
+                            onOpenMarket = { onSelectTab(DesktopTab.MARKET) },
+                            onOpenSettings = { onSelectTab(DesktopTab.SETTINGS) }
                         )
                         DesktopTab.MARKET -> DesktopMarketView(state = state)
                         DesktopTab.NEWS -> DesktopNewsView(state = state)
                         DesktopTab.CALENDAR -> DesktopCalendarView(
                             state = state,
-                            onRefreshCalendar = controller::refreshCalendarOnly
+                            onRefreshCalendar = controller::refreshCalendarOnly,
+                            onAnalyzeEvent = controller::analyzeCalendarEvent
                         )
                         DesktopTab.SETTINGS -> DesktopSettingsView(
                             state = state,

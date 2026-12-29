@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -119,6 +121,21 @@ fun DesktopNewsView(state: DesktopUiState) {
                                         if (art.economicReasonFr.isNotBlank()) {
                                             Text(art.economicReasonFr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
+                                        if (art.isAnalyzed && (art.macroFactors.isNotEmpty())) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Surface(shape = RoundedCornerShape(5.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                                    Text(art.horizon.labelFr, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
+                                                }
+                                                art.macroFactors.take(3).forEach { f ->
+                                                    Surface(shape = RoundedCornerShape(5.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                                        Text(f.shortTag, Modifier.padding(horizontal = 6.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -135,12 +152,17 @@ fun DesktopNewsView(state: DesktopUiState) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
+fun DesktopCalendarView(
+    state: DesktopUiState,
+    onRefreshCalendar: () -> Unit,
+    onAnalyzeEvent: (String) -> Unit
+) {
     val mc = LocalMarketColors.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var onlyHigh by remember { mutableStateOf(false) }
     var onlyUsd by remember { mutableStateOf(false) }
     var onlyPublished by remember { mutableStateOf(false) }
+    var expandedEventId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -182,6 +204,18 @@ fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
         }
 
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (grouped.isEmpty()) {
+                item {
+                    DesktopCard {
+                        Text(
+                            text = if (state.calendarEvents.isEmpty()) "Aucun événement chargé (cliquez Actualiser)." else "Aucun événement ne correspond aux filtres sélectionnés.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             grouped.forEach { (_, dayEvents) ->
                 item {
                     DesktopCard {
@@ -204,30 +238,86 @@ fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
                                     DirectionalBias.BAISSIER -> mc.bearish
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
-                                Row(
-                                    Modifier.fillMaxWidth().clickable {
-                                        if (ev.sourceUrl.isNotBlank()) DesktopNotifier.openExternalUrl(ev.sourceUrl)
-                                    }.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(DesktopTimeFmt.clockHm(ev.scheduledAtEpochMs), Modifier.weight(0.7f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
-                                    Text(ev.country, Modifier.weight(0.5f), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (ev.impact == EventImpact.HIGH) mc.bearish else mc.goldAccent)
-                                    Column(Modifier.weight(2.6f)) {
-                                        Text(ev.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
-                                        if (surprise != null) {
-                                            Text(surprise.verdictShortFr, style = MaterialTheme.typography.labelSmall, color = actualColor)
-                                        } else if (ev.period.isNotBlank() || ev.feedProvider.isNotBlank()) {
-                                            Text(listOf(ev.period, ev.feedProvider).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val isExpanded = expandedEventId == ev.id
+                                val isAnalyzing = ev.id in state.analyzingEventIds
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable {
+                                            expandedEventId = if (isExpanded) null else ev.id
+                                        }.padding(vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(DesktopTimeFmt.clockHm(ev.scheduledAtEpochMs), Modifier.weight(0.7f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
+                                        Text(ev.country, Modifier.weight(0.5f), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (ev.impact == EventImpact.HIGH) mc.bearish else mc.goldAccent)
+                                        Column(Modifier.weight(2.6f)) {
+                                            Text(ev.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                                            if (surprise != null) {
+                                                Text(surprise.verdictShortFr, style = MaterialTheme.typography.labelSmall, color = actualColor)
+                                            } else if (ev.isAiAnalyzed && ev.aiBias != null) {
+                                                Text("IA : ${ev.aiBias!!.shortFr} (${ev.aiConviction}%)", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
+                                            } else if (ev.period.isNotBlank() || ev.feedProvider.isNotBlank()) {
+                                                Text(listOf(ev.period, ev.feedProvider).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                        Text(ev.actual.ifBlank { "—" }, Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = actualColor)
+                                        Text(ev.forecast.ifBlank { "—" }, Modifier.weight(0.8f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
+                                        Text(
+                                            text = if (ev.revisedPrevious.isNotBlank()) "${ev.previous} (${ev.revisedPrevious})" else ev.previous.ifBlank { "—" },
+                                            Modifier.weight(0.8f),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isExpanded) {
+                                        Surface(
+                                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant
+                                        ) {
+                                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                if (surprise != null) {
+                                                    Text(surprise.explanationFr, style = MaterialTheme.typography.bodySmall, color = actualColor)
+                                                }
+                                                if (ev.description.isNotBlank()) {
+                                                    Text(ev.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                val meta = listOfNotNull(
+                                                    ev.source.takeIf { it.isNotBlank() }?.let { "Source : $it" },
+                                                    ev.category.takeIf { it.isNotBlank() },
+                                                    ev.feedProvider.takeIf { it.isNotBlank() }
+                                                ).joinToString(" • ")
+                                                if (meta.isNotBlank()) {
+                                                    Text(meta, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                if (ev.isAiAnalyzed && (ev.aiSummaryFr.isNotBlank() || ev.aiScenarioFr.isNotBlank())) {
+                                                    StatDivider()
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        ev.aiBias?.let { BiasPill(it, "${it.shortFr} • ${ev.aiConviction}%") }
+                                                        Text("Analyse IA Gemini", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
+                                                    }
+                                                    if (ev.aiSummaryFr.isNotBlank()) Text(ev.aiSummaryFr, style = MaterialTheme.typography.bodySmall)
+                                                    if (ev.aiScenarioFr.isNotBlank()) Text(ev.aiScenarioFr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Button(
+                                                        onClick = { onAnalyzeEvent(ev.id) },
+                                                        enabled = !isAnalyzing && state.settings.geminiApiKey.isNotBlank(),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = mc.goldAccent, contentColor = MaterialTheme.colorScheme.onPrimary)
+                                                    ) {
+                                                        if (isAnalyzing) {
+                                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(end = 6.dp).size(16.dp), color = MaterialTheme.colorScheme.onPrimary)
+                                                        }
+                                                        Text(if (ev.isAiAnalyzed) "Réanalyser scénario IA" else "Analyser scénario IA")
+                                                    }
+                                                    if (ev.sourceUrl.isNotBlank()) {
+                                                        OutlinedButton(onClick = { DesktopNotifier.openExternalUrl(ev.sourceUrl) }) {
+                                                            Text("Ouvrir la source officielle →")
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    Text(ev.actual.ifBlank { "—" }, Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = actualColor)
-                                    Text(ev.forecast.ifBlank { "—" }, Modifier.weight(0.8f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
-                                    Text(
-                                        text = if (ev.revisedPrevious.isNotBlank()) "${ev.previous} (${ev.revisedPrevious})" else ev.previous.ifBlank { "—" },
-                                        Modifier.weight(0.8f),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                                 if (idx < dayEvents.lastIndex) StatDivider()
                             }
@@ -309,6 +399,7 @@ fun DesktopSettingsView(
                                     }
                                 }
                             }
+                            SettingSwitch("Briefings quotidiens (10h45 / 15h45 EAT)", s.sessionBriefingsEnabled) { v -> onUpdateSettings { it.copy(sessionBriefingsEnabled = v) } }
                             SettingSwitch("Son système lors des alertes", s.soundEnabled) { v -> onUpdateSettings { it.copy(soundEnabled = v) } }
                             SettingSwitch("Rester actif près de l'horloge Windows (à la fermeture)", s.minimizeToTray) { v -> onUpdateSettings { it.copy(minimizeToTray = v) } }
                             StatDivider()

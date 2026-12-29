@@ -617,7 +617,7 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
                 asianSessionComplete = nowMs >= asiaEndMs,
                 updatedAtEpochMs = nowMs,
                 sourceName = sourceLabel,
-                intradayBars = bars.takeLast(48),
+                intradayBars = bars.takeLast(64),
                 todayHigh = todayHigh,
                 todayLow = todayLow,
                 adrUsd = if (adrRanges.isNotEmpty()) adrRanges.average() else null

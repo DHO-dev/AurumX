@@ -52,6 +52,7 @@ data class DesktopUiState(
     val lastRefreshMs: Long? = null,
     val isFromLocalCache: Boolean = false,
     val todayDataBytes: Long = 0L,
+    val analyzingEventIds: Set<String> = emptySet(),
     val settings: DesktopSettings = DesktopSettings()
 )
 
@@ -68,6 +69,7 @@ class XauDesktopController {
     private val notifiedEventIds = mutableSetOf<String>()
     private val notifiedLevelBreaks = mutableSetOf<String>()
     private val notifiedNewsIds = mutableSetOf<String>()
+    private val notifiedBriefings = mutableSetOf<String>()
     private var lastClosedNoticeDay: String = ""
     private var lastReopenNoticeMs: Long = 0L
     private var lastSpikeMs: Long = 0L
@@ -229,17 +231,55 @@ class XauDesktopController {
                         }
                     }
                 }
+                checkSessionBriefings(status, now)
                 delay(15_000L)
             }
         }
     }
 
+    private fun checkSessionBriefings(status: GoldMarketStatus, now: Long) {
+        if (!_uiState.value.settings.sessionBriefingsEnabled || status.isClosed) return
+        val eatCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Indian/Antananarivo")).apply {
+            timeInMillis = now
+        }
+        val minOfDay = eatCal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + eatCal.get(java.util.Calendar.MINUTE)
+        val dayKey = status.closureDayKeyEat
+
+        val (slotKey, title) = when (minOfDay) {
+            in (10 * 60 + 45)..(10 * 60 + 49) -> "${dayKey}_london" to "Briefing Londres (10h45 EAT)"
+            in (15 * 60 + 45)..(15 * 60 + 49) -> "${dayKey}_ny" to "Briefing Overlap / NY (15h45 EAT)"
+            else -> return
+        }
+        if (!notifiedBriefings.add(slotKey)) return
+
+        val syn = _uiState.value.synthesis
+        val q = _uiState.value.goldQuote
+        val body = buildString {
+            q?.let { append("XAUUSD ${String.format(Locale.US, "%,.2f $", it.price)}") }
+            syn?.let {
+                if (isNotEmpty()) append(" • ")
+                append("IA ${it.globalBias.shortFr} (${it.globalConviction}%)")
+            }
+            if (isEmpty()) append("Session active — ouvrez XauCore pour consulter les niveaux et annonces.")
+        }
+        DesktopNotifier.notify(title = title, body = body, soundEnabled = _uiState.value.settings.soundEnabled)
+    }
+
     private fun mergeCalendar(incoming: List<EconomicEvent>, prevById: Map<String, EconomicEvent>) {
         val merged = incoming.map { ev ->
             val old = prevById[ev.id]
-            val finalEv = if (ev.actual.isBlank() && old != null && old.actual.isNotBlank()) {
+            val withActual = if (ev.actual.isBlank() && old != null && old.actual.isNotBlank()) {
                 ev.copy(actual = old.actual)
             } else ev
+            val finalEv = if (old != null && old.isAiAnalyzed && !withActual.isAiAnalyzed) {
+                withActual.copy(
+                    aiBias = old.aiBias,
+                    aiConviction = old.aiConviction,
+                    aiSummaryFr = old.aiSummaryFr,
+                    aiScenarioFr = old.aiScenarioFr,
+                    isAiAnalyzed = true
+                )
+            } else withActual
             if (_uiState.value.settings.macroAlertsEnabled &&
                 old != null && old.actual.isBlank() && finalEv.actual.isNotBlank() &&
                 notifiedEventIds.add("act_${finalEv.id}")
@@ -433,6 +473,41 @@ class XauDesktopController {
                 sourceHealth = _uiState.value.sourceHealth.filter { it.sourceId != res.health.sourceId } + res.health,
                 statusText = res.health.errorMessage ?: "Calendrier mis à jour"
             )
+            persistSnapshot()
+        }
+    }
+
+    fun analyzeCalendarEvent(eventId: String) {
+        val ev = _uiState.value.calendarEvents.firstOrNull { it.id == eventId } ?: return
+        val apiKey = _uiState.value.settings.geminiApiKey.trim()
+        if (apiKey.isEmpty()) {
+            _uiState.value = _uiState.value.copy(errorMessage = "Configurez votre clé API Gemini dans Réglages.")
+            return
+        }
+        if (eventId in _uiState.value.analyzingEventIds) return
+
+        scope.launch {
+            _uiState.value = _uiState.value.copy(analyzingEventIds = _uiState.value.analyzingEventIds + eventId, errorMessage = null)
+            runCatching {
+                analyzer.analyzeEventScenario(ev, _uiState.value.goldQuote, _uiState.value.confluence, apiKey)
+            }.onSuccess { out ->
+                val updated = _uiState.value.calendarEvents.map { cur ->
+                    if (cur.id == eventId) {
+                        cur.copy(
+                            aiBias = out.bias,
+                            aiConviction = out.conviction,
+                            aiSummaryFr = out.summaryFr,
+                            aiScenarioFr = out.scenarioFr,
+                            isAiAnalyzed = true
+                        )
+                    } else cur
+                }
+                _uiState.value = _uiState.value.copy(calendarEvents = updated)
+                persistSnapshot()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(errorMessage = err.message ?: "Erreur analyse IA")
+            }
+            _uiState.value = _uiState.value.copy(analyzingEventIds = _uiState.value.analyzingEventIds - eventId)
         }
     }
 

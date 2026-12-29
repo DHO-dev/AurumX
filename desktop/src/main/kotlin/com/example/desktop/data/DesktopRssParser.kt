@@ -40,7 +40,9 @@ object DesktopRssParser {
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
 
-        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(xmlContent)))
+        val sanitizedXml = xmlContent.removePrefix("\uFEFF").trimStart()
+        if (sanitizedXml.isBlank()) return emptyList()
+        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(sanitizedXml)))
         val root = doc.documentElement ?: return emptyList()
 
         val entryNodes = mutableListOf<Element>()

@@ -37,6 +37,13 @@ data class DesktopArticleAnalysis(
     val isRelevantToXau: Boolean
 )
 
+data class DesktopEventAnalysis(
+    val bias: DirectionalBias,
+    val conviction: Int,
+    val summaryFr: String,
+    val scenarioFr: String
+)
+
 class DesktopGeminiAnalyzer {
 
     private val client = OkHttpClient.Builder()
@@ -306,6 +313,49 @@ class DesktopGeminiAnalyzer {
             intradayBias = DirectionalBias.fromRaw(root.optString("intradayBias").ifBlank { gBias.name }),
             intradayConviction = root.optInt("intradayConviction", gConv).coerceIn(0, 100),
             intradayBriefFr = root.optString("intradayBriefFr").trim()
+        )
+    }
+
+    suspend fun analyzeEventScenario(
+        event: EconomicEvent,
+        goldQuote: GoldSpotQuote?,
+        confluence: MacroConfluenceSnapshot?,
+        apiKey: String
+    ): DesktopEventAnalysis {
+        val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
+            timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
+        }
+        val prompt = buildString {
+            appendLine("Analyse cet événement macro pour XAUUSD (heure Madagascar EAT).")
+            appendLine("Événement : ${event.country} — ${event.title} (impact ${event.impact.labelFr})")
+            appendLine("Date : ${timeFmt.format(Date(event.scheduledAtEpochMs))}")
+            appendLine("Actuel : ${event.actual.ifBlank { "Non publié" }} | Prév : ${event.forecast.ifBlank { "N/D" }} | Préc : ${event.previous.ifBlank { "N/D" }}")
+            if (event.revisedPrevious.isNotBlank()) appendLine("Révisé : ${event.revisedPrevious}")
+            if (event.description.isNotBlank()) appendLine("Contexte : ${event.description.take(280)}")
+            goldQuote?.let { appendLine("Spot actuel : ${String.format(Locale.US, "%.2f", it.price)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
+            confluence?.dxy?.let { appendLine("DXY : ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
+            appendLine("Donne un biais XAUUSD court et deux scénarios concrets (au-dessus / sous la prévision, ou interprétation du chiffre publié).")
+        }
+        val biasEnum = JSONArray(listOf("HAUSSIER", "BAISSIER", "NEUTRE"))
+        val schema = JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject()
+                    .put("bias", JSONObject().put("type", "STRING").put("enum", biasEnum))
+                    .put("conviction", JSONObject().put("type", "INTEGER"))
+                    .put("summaryFr", JSONObject().put("type", "STRING"))
+                    .put("scenarioFr", JSONObject().put("type", "STRING"))
+            )
+            .put("required", JSONArray(listOf("bias", "conviction", "summaryFr", "scenarioFr")))
+
+        val json = callGemini(apiKey, prompt, schema, 1024)
+        val root = JSONObject(json)
+        return DesktopEventAnalysis(
+            bias = DirectionalBias.fromRaw(root.optString("bias")),
+            conviction = root.optInt("conviction", 50).coerceIn(0, 100),
+            summaryFr = root.optString("summaryFr").trim(),
+            scenarioFr = root.optString("scenarioFr").trim()
         )
     }
 }

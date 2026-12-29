@@ -29,7 +29,8 @@ data class DesktopSettings(
     val customAlertAbove: Boolean = true,
     val soundEnabled: Boolean = true,
     val ecoMode4G: Boolean = false,
-    val minimizeToTray: Boolean = false
+    val minimizeToTray: Boolean = false,
+    val sessionBriefingsEnabled: Boolean = true
 ) {
     val effectiveSpotSeconds: Int
         get() = if (ecoMode4G) {
@@ -90,7 +91,8 @@ class DesktopStorage {
             customAlertAbove = props.getProperty("customAlertAbove", "true").toBooleanStrictOrNull() ?: true,
             soundEnabled = props.getProperty("soundEnabled", "true").toBooleanStrictOrNull() ?: true,
             ecoMode4G = props.getProperty("ecoMode4G", "false").toBooleanStrictOrNull() ?: false,
-            minimizeToTray = props.getProperty("minimizeToTray", "false").toBooleanStrictOrNull() ?: false
+            minimizeToTray = props.getProperty("minimizeToTray", "false").toBooleanStrictOrNull() ?: false,
+            sessionBriefingsEnabled = props.getProperty("sessionBriefingsEnabled", "true").toBooleanStrictOrNull() ?: true
         )
     }
 
@@ -117,6 +119,7 @@ class DesktopStorage {
             setProperty("soundEnabled", next.soundEnabled.toString())
             setProperty("ecoMode4G", next.ecoMode4G.toString())
             setProperty("minimizeToTray", next.minimizeToTray.toString())
+            setProperty("sessionBriefingsEnabled", next.sessionBriefingsEnabled.toString())
         }
         runCatching {
             settingsFile.outputStream().use { props.store(it, "XauCore Desktop Settings") }

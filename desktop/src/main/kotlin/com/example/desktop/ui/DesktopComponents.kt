@@ -122,11 +122,11 @@ fun DesktopIntradayChart(levels: KeyMarketLevels, goldQuote: GoldSpotQuote?) {
     val bars = levels.intradayBars
     if (bars.size < 4) return
 
-    val minLow = remember(bars, levels) {
+    val minLow = remember(bars, levels, goldQuote) {
         val candidates = bars.map { it.low } + listOfNotNull(levels.previousDayLow, levels.asianRangeLow, goldQuote?.price)
         candidates.minOrNull() ?: bars.first().close
     }
-    val maxHigh = remember(bars, levels) {
+    val maxHigh = remember(bars, levels, goldQuote) {
         val candidates = bars.map { it.high } + listOfNotNull(levels.previousDayHigh, levels.asianRangeHigh, goldQuote?.price)
         candidates.maxOrNull() ?: bars.first().close
     }
@@ -135,6 +135,7 @@ fun DesktopIntradayChart(levels: KeyMarketLevels, goldQuote: GoldSpotQuote?) {
     val refGreen = mc.bullish
     val refRed = mc.bearish
     val refGray = mc.neutral
+    val refGrid = MaterialTheme.colorScheme.outlineVariant
 
     DesktopCard {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -149,39 +150,57 @@ fun DesktopIntradayChart(levels: KeyMarketLevels, goldQuote: GoldSpotQuote?) {
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(220.dp)
             ) {
-                fun yFor(price: Double): Float = size.height - (((price - minLow) / span) * size.height).toFloat()
+                val padX = 10f
+                val padY = 10f
+                val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
+                val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+                fun yFor(price: Double): Float = padY + usableH - (((price - minLow) / span) * usableH).toFloat()
                 val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                val fineDash = PathEffect.dashPathEffect(floatArrayOf(4f, 4f), 0f)
+
+                // Subtle 3-line grid
+                listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
+                    val gy = padY + usableH * frac
+                    drawLine(refGrid.copy(alpha = 0.55f), Offset(padX, gy), Offset(size.width - padX, gy), strokeWidth = 1f)
+                }
 
                 levels.previousDayHigh?.let { pdh ->
                     val y = yFor(pdh)
-                    drawLine(refRed.copy(alpha = 0.65f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f, pathEffect = dash)
+                    drawLine(refRed.copy(alpha = 0.70f), Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1.5f, pathEffect = dash)
                 }
                 levels.previousDayLow?.let { pdl ->
                     val y = yFor(pdl)
-                    drawLine(refGreen.copy(alpha = 0.65f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f, pathEffect = dash)
+                    drawLine(refGreen.copy(alpha = 0.70f), Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1.5f, pathEffect = dash)
                 }
                 levels.dailyPivots?.pp?.let { pp ->
                     val y = yFor(pp)
-                    drawLine(refGray.copy(alpha = 0.65f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f, pathEffect = dash)
+                    drawLine(refGray.copy(alpha = 0.65f), Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1.5f, pathEffect = dash)
+                }
+                goldQuote?.price?.let { spot ->
+                    val y = yFor(spot)
+                    drawLine(lineColor.copy(alpha = 0.45f), Offset(padX, y), Offset(size.width - padX, y), strokeWidth = 1.2f, pathEffect = fineDash)
                 }
 
                 val path = Path()
                 bars.forEachIndexed { idx, bar ->
-                    val x = (idx.toFloat() / (bars.size - 1).coerceAtLeast(1)) * size.width
+                    val x = padX + (idx.toFloat() / (bars.size - 1).coerceAtLeast(1)) * usableW
                     val y = yFor(bar.close)
                     if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path = path, color = lineColor, style = Stroke(width = 2.8f, cap = StrokeCap.Round))
 
                 val lastY = yFor(goldQuote?.price ?: bars.last().close)
-                drawCircle(color = lineColor, radius = 5f, center = Offset(size.width, lastY))
+                val endX = size.width - padX
+                drawCircle(color = lineColor.copy(alpha = 0.28f), radius = 10f, center = Offset(endX, lastY))
+                drawCircle(color = lineColor, radius = 4.5f, center = Offset(endX, lastY))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 LegendDot("PDH", mc.bearish)
                 LegendDot("PDL", mc.bullish)
                 LegendDot("Pivot PP", mc.neutral)
+                LegendDot("Spot", lineColor)
                 Text("Source : ${levels.sourceName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
