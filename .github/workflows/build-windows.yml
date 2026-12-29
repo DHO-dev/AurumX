@@ -37,8 +37,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path "desktop/src/main/resources" | Out-Null
           if (Test-Path "app/src/main/res/drawable/xaucore_bull_fg.png") {
             Copy-Item "app/src/main/res/drawable/xaucore_bull_fg.png" "desktop/src/main/resources/xaucore_bull.png" -Force
-            python -m pip install --quiet pillow
-            python -c "from PIL import Image; s=Image.open('desktop/src/main/resources/xaucore_bull.png').convert('RGBA'); m=max(s.width,s.height,256); c=Image.new('RGBA',(m,m),(0,0,0,0)); c.paste(s,((m-s.width)//2,(m-s.height)//2),s); c=c.resize((256,256),Image.Resampling.LANCZOS); c.save('desktop/src/main/resources/xaucore.ico',format='ICO',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+            try {
+              python -m pip install --quiet pillow
+              python -c "from PIL import Image; s=Image.open('desktop/src/main/resources/xaucore_bull.png').convert('RGBA'); m=max(s.width,s.height,256); c=Image.new('RGBA',(m,m),(0,0,0,0)); c.paste(s,((m-s.width)//2,(m-s.height)//2),s); c=c.resize((256,256),Image.Resampling.LANCZOS); c.save('desktop/src/main/resources/xaucore.ico',format='ICO',sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+              Write-Host "Generated square RGBA xaucore.ico"
+            } catch {
+              Write-Warning "Icon conversion skipped: $_"
+            }
           }
 
       - name: Build Windows App Image (all JDK modules included)
@@ -59,25 +64,29 @@ jobs:
       - name: Build Windows 10/11 Setup EXE with Inno Setup 6
         shell: pwsh
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
+          $candidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
             $cmd = Get-Command iscc -ErrorAction SilentlyContinue
-            if ($cmd) {
-              $iscc = $cmd.Source
-            } else {
-              Write-Host "Installing Inno Setup 6 via Chocolatey..."
-              choco install innosetup -y --no-progress
-              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            }
+            if ($cmd) { $iscc = $cmd.Source }
           }
-          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found after install attempt" }
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after install attempt" }
+          Write-Host "Using Inno Setup compiler: $iscc"
           New-Item -ItemType Directory -Force -Path "desktop/build/installer" | Out-Null
-          $args = @()
+          $isccArgs = @()
           if (Test-Path "desktop/src/main/resources/xaucore.ico") {
-            $args += "/DHAS_ICON"
+            $isccArgs += "/DHAS_ICON"
           }
-          $args += "desktop/installer/xaucore.iss"
-          & $iscc @args
+          $isccArgs += "desktop/installer/xaucore.iss"
+          & $iscc @isccArgs
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with code $LASTEXITCODE" }
           Get-ChildItem "desktop/build/installer/*.exe" | Format-Table Name, Length
 

@@ -4,6 +4,7 @@ import com.example.desktop.ai.DesktopGeminiAnalyzer
 import com.example.desktop.data.DesktopDataUsageTracker
 import com.example.desktop.data.DesktopMarketClient
 import com.example.desktop.data.DesktopSettings
+import com.example.desktop.data.DesktopSnapshotCache
 import com.example.desktop.data.DesktopStorage
 import com.example.desktop.tray.DesktopNotifier
 import com.example.model.DirectionalBias
@@ -49,6 +50,7 @@ data class DesktopUiState(
     val statusText: String = "Initialisation...",
     val errorMessage: String? = null,
     val lastRefreshMs: Long? = null,
+    val isFromLocalCache: Boolean = false,
     val todayDataBytes: Long = 0L,
     val settings: DesktopSettings = DesktopSettings()
 )
@@ -79,6 +81,7 @@ class XauDesktopController {
 
     init {
         DesktopDataUsageTracker.init(storage.getUsageFile())
+        restoreSnapshot()
         scope.launch {
             storage.settings.collect { s ->
                 _uiState.value = _uiState.value.copy(settings = s)
@@ -94,16 +97,68 @@ class XauDesktopController {
         refreshAll(forceSynthesis = false)
     }
 
+    private fun restoreSnapshot() {
+        val snap = DesktopSnapshotCache.load(storage.getSnapshotFile()) ?: return
+        val status = GoldMarketHours.status(System.currentTimeMillis(), snap.calendarEvents)
+        _uiState.value = _uiState.value.copy(
+            goldQuote = snap.goldQuote,
+            confluence = snap.confluence,
+            synthesis = snap.synthesis,
+            articles = snap.articles,
+            calendarEvents = snap.calendarEvents,
+            marketStatus = status,
+            lastRefreshMs = snap.savedAtMs.takeIf { it > 0L },
+            isFromLocalCache = true,
+            statusText = if (status.isClosed) {
+                "Cache local • Marché fermé (${status.shortReasonFr})"
+            } else {
+                "Cache local affiché • Synchronisation..."
+            }
+        )
+        updateTrayTooltip()
+    }
+
+    private fun persistSnapshot(sync: Boolean = false) {
+        val st = _uiState.value
+        val write = {
+            DesktopSnapshotCache.save(
+                file = storage.getSnapshotFile(),
+                goldQuote = st.goldQuote,
+                confluence = st.confluence,
+                synthesis = st.synthesis,
+                articles = st.articles,
+                calendarEvents = st.calendarEvents
+            )
+        }
+        if (sync) write() else scope.launch(Dispatchers.IO) { write() }
+    }
+
+    private fun updateTrayTooltip() {
+        val st = _uiState.value
+        val tip = when {
+            st.marketStatus.isClosed -> "XauCore — Marché fermé (${st.marketStatus.shortReasonFr})"
+            st.goldQuote != null -> {
+                val sign = if (st.goldQuote.changePercent >= 0) "+" else ""
+                String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", st.goldQuote.price, sign, st.goldQuote.changePercent)
+            }
+            else -> "XauCore — Terminal XAUUSD"
+        }
+        DesktopNotifier.updateTrayTooltip(tip)
+    }
+
     private fun restartLoops(s: DesktopSettings) {
         spotLoopJob?.cancel()
-        if (s.spotPollingSeconds > 0) {
+        val spotSec = s.effectiveSpotSeconds
+        if (spotSec > 0) {
+            // H1 levels (Yahoo 7d chart) every 5 min normal, 10 min in Eco 4G to minimize mobile data
+            val levelsEveryTicks = maxOf(1, (if (s.ecoMode4G) 600 else 300) / spotSec)
             spotLoopJob = scope.launch {
                 var tick = 0
                 while (isActive) {
-                    delay(s.spotPollingSeconds * 1_000L)
+                    delay(spotSec * 1_000L)
                     val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
                     if (!closed && !_uiState.value.isRefreshing) {
-                        refreshSpotAndMacro(includeLevels = (tick % 6 == 0))
+                        refreshSpotAndMacro(includeLevels = (tick % levelsEveryTicks == 0))
                         tick++
                     }
                 }
@@ -111,10 +166,11 @@ class XauDesktopController {
         }
 
         autoRefreshJob?.cancel()
-        if (s.autoRefreshMinutes > 0) {
+        val refreshMin = s.effectiveRefreshMinutes
+        if (refreshMin > 0) {
             autoRefreshJob = scope.launch {
                 while (isActive) {
-                    delay(s.autoRefreshMinutes * 60_000L)
+                    delay(refreshMin * 60_000L)
                     val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
                     if (!closed && !_uiState.value.isRefreshing) {
                         refreshAll(forceSynthesis = false)
@@ -218,8 +274,11 @@ class XauDesktopController {
                         marketStatus = status,
                         sourceHealth = closedHealth,
                         lastRefreshMs = System.currentTimeMillis(),
+                        isFromLocalCache = _uiState.value.goldQuote != null,
                         statusText = "Marché fermé (${status.shortReasonFr}) • IA en pause"
                     )
+                    updateTrayTooltip()
+                    persistSnapshot()
                     if (lastClosedNoticeDay != status.closureDayKeyEat) {
                         lastClosedNoticeDay = status.closureDayKeyEat
                         DesktopNotifier.notify(
@@ -289,8 +348,10 @@ class XauDesktopController {
                     articles = articles,
                     sourceHealth = healthList,
                     marketStatus = status,
-                    lastRefreshMs = System.currentTimeMillis()
+                    lastRefreshMs = System.currentTimeMillis(),
+                    isFromLocalCache = false
                 )
+                updateTrayTooltip()
 
                 val apiKey = _uiState.value.settings.geminiApiKey.trim()
                 var aiError: String? = null
@@ -350,6 +411,7 @@ class XauDesktopController {
                     errorMessage = aiError,
                     statusText = if (aiError != null) "Flux actualisés (avertissement IA)" else "Données temps réel à jour"
                 )
+                persistSnapshot()
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     errorMessage = e.message ?: "Erreur réseau",
@@ -377,12 +439,20 @@ class XauDesktopController {
     private suspend fun refreshSpotAndMacro(includeLevels: Boolean) {
         val quoteRes = client.fetchGoldReferenceQuote()
         val macro = if (includeLevels || _uiState.value.confluence == null) {
-            client.fetchMacroConfluence(includeKeyLevels = includeLevels, cachedKeyLevels = _uiState.value.confluence?.keyLevels)
+            runCatching {
+                client.fetchMacroConfluence(includeKeyLevels = includeLevels, cachedKeyLevels = _uiState.value.confluence?.keyLevels)
+            }.getOrNull() ?: _uiState.value.confluence
         } else _uiState.value.confluence
 
         quoteRes.quote?.let { q ->
             if (macro != null) evaluatePriceAlerts(q, macro)
-            _uiState.value = _uiState.value.copy(goldQuote = q, confluence = macro ?: _uiState.value.confluence, lastRefreshMs = System.currentTimeMillis())
+            _uiState.value = _uiState.value.copy(
+                goldQuote = q,
+                confluence = macro ?: _uiState.value.confluence,
+                lastRefreshMs = System.currentTimeMillis(),
+                isFromLocalCache = false
+            )
+            updateTrayTooltip()
         }
     }
 
@@ -480,10 +550,15 @@ class XauDesktopController {
         }
     }
 
+    fun toggleEcoMode4G() {
+        updateSettings { it.copy(ecoMode4G = !it.ecoMode4G) }
+    }
+
     fun resetDataUsage() = DesktopDataUsageTracker.reset()
 
     fun clearCacheAndRefresh() {
         storage.clearHttpValidators()
+        storage.clearSnapshot()
         refreshAll(forceSynthesis = true)
     }
 
@@ -492,7 +567,9 @@ class XauDesktopController {
     }
 
     fun dispose() {
+        persistSnapshot(sync = true)
         scope.cancel()
         DesktopNotifier.uninstallTray()
+        DesktopNotifier.releaseInstanceLock()
     }
 }

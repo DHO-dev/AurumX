@@ -27,17 +27,31 @@ data class DesktopSettings(
     val reopenAlertsEnabled: Boolean = true,
     val customAlertPrice: Double? = null,
     val customAlertAbove: Boolean = true,
-    val soundEnabled: Boolean = true
-)
+    val soundEnabled: Boolean = true,
+    val ecoMode4G: Boolean = false,
+    val minimizeToTray: Boolean = false
+) {
+    val effectiveSpotSeconds: Int
+        get() = if (ecoMode4G) {
+            if (spotPollingSeconds == 0) 0 else maxOf(spotPollingSeconds, 60)
+        } else spotPollingSeconds
+
+    val effectiveRefreshMinutes: Int
+        get() = if (ecoMode4G) {
+            if (autoRefreshMinutes == 0) 0 else maxOf(autoRefreshMinutes, 30)
+        } else autoRefreshMinutes
+}
 
 /**
  * Lightweight local persistence stored in %USERPROFILE%/.xaucore/ (no database dependency).
  */
 class DesktopStorage {
-    private val appDir: File = File(System.getProperty("user.home"), ".xaucore").apply { mkdirs() }
+    private val appDir: File = File(System.getProperty("user.home"), ".xaucore").apply { runCatching { mkdirs() } }
     private val settingsFile = File(appDir, "settings.properties")
     private val usageFile = File(appDir, "data_usage.properties")
     private val etagsFile = File(appDir, "http_cache.properties")
+    private val snapshotFile = File(appDir, "snapshot.json")
+    private val crashLogFile = File(appDir, "crash.log")
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
@@ -74,7 +88,9 @@ class DesktopStorage {
             reopenAlertsEnabled = props.getProperty("reopenAlertsEnabled", "true").toBooleanStrictOrNull() ?: true,
             customAlertPrice = props.getProperty("customAlertPrice", "").toDoubleOrNull()?.takeIf { it > 0.0 },
             customAlertAbove = props.getProperty("customAlertAbove", "true").toBooleanStrictOrNull() ?: true,
-            soundEnabled = props.getProperty("soundEnabled", "true").toBooleanStrictOrNull() ?: true
+            soundEnabled = props.getProperty("soundEnabled", "true").toBooleanStrictOrNull() ?: true,
+            ecoMode4G = props.getProperty("ecoMode4G", "false").toBooleanStrictOrNull() ?: false,
+            minimizeToTray = props.getProperty("minimizeToTray", "false").toBooleanStrictOrNull() ?: false
         )
     }
 
@@ -99,6 +115,8 @@ class DesktopStorage {
             next.customAlertPrice?.let { setProperty("customAlertPrice", it.toString()) }
             setProperty("customAlertAbove", next.customAlertAbove.toString())
             setProperty("soundEnabled", next.soundEnabled.toString())
+            setProperty("ecoMode4G", next.ecoMode4G.toString())
+            setProperty("minimizeToTray", next.minimizeToTray.toString())
         }
         runCatching {
             settingsFile.outputStream().use { props.store(it, "XauCore Desktop Settings") }
@@ -134,6 +152,13 @@ class DesktopStorage {
     }
 
     fun getUsageFile(): File = usageFile
+    fun getSnapshotFile(): File = snapshotFile
+    fun getCrashLogFile(): File = crashLogFile
+    fun getDataDir(): File = appDir
+
+    fun clearSnapshot() {
+        runCatching { snapshotFile.delete() }
+    }
 }
 
 object DesktopDataUsageTracker {
@@ -195,10 +220,12 @@ object DesktopDataUsageTracker {
 
     fun networkInterceptor(): Interceptor = Interceptor { chain ->
         val request = chain.request()
+        val reqHeaderBytes = request.headers.byteCount()
         val reqBytes = request.body?.contentLength()?.coerceAtLeast(0L) ?: 0L
         val response = chain.proceed(request)
+        val respHeaderBytes = response.headers.byteCount()
         val respBytes = response.body?.contentLength()?.takeIf { it > 0L } ?: 0L
-        addBytes(reqBytes + respBytes + 250L)
+        addBytes(reqHeaderBytes + reqBytes + respHeaderBytes + respBytes)
         response
     }
 

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
+import com.example.desktop.data.DesktopDataUsageTracker
 import com.example.desktop.tray.DesktopNotifier
 import com.example.desktop.ui.DesktopCalendarView
 import com.example.desktop.ui.DesktopDashboardView
@@ -60,6 +64,9 @@ import com.example.desktop.ui.DesktopTimeFmt
 import com.example.desktop.ui.theme.LocalMarketColors
 import com.example.desktop.ui.theme.XauCoreDesktopTheme
 import java.awt.Dimension
+import java.awt.Frame
+import java.io.File
+import java.util.Locale
 
 private enum class DesktopTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Synthèse", Icons.Default.Dashboard),
@@ -69,38 +76,88 @@ private enum class DesktopTab(val label: String, val icon: ImageVector) {
     SETTINGS("Réglages", Icons.Default.Tune)
 }
 
-fun main() = application {
-    val controller = remember { XauDesktopController() }
-    val state by controller.uiState.collectAsState()
-    var windowVisible by remember { mutableStateOf(true) }
-    val appIcon = remember { DesktopNotifier.loadAppImage().toPainter() }
-
-    DisposableEffect(Unit) {
-        DesktopNotifier.installTray(
-            onOpen = { windowVisible = true },
-            onRefresh = { controller.refreshAll(forceSynthesis = false) },
-            onQuit = {
-                controller.dispose()
-                exitApplication()
-            }
-        )
-        onDispose { controller.dispose() }
+fun main() {
+    val dataDir = File(System.getProperty("user.home"), ".xaucore")
+    val crashFile = File(dataDir, "crash.log")
+    Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+        DesktopNotifier.recordAndShowFatalError(crashFile, throwable)
     }
 
-    Window(
-        onCloseRequest = {
-            controller.dispose()
-            exitApplication()
-        },
-        visible = windowVisible,
-        title = "XauCore — Terminal XAUUSD",
-        icon = appIcon,
-        state = WindowState(size = DpSize(1200.dp, 780.dp))
-    ) {
-        window.minimumSize = Dimension(880, 620)
-        XauCoreDesktopTheme(darkTheme = state.settings.darkTheme) {
-            XauCoreDesktopApp(controller = controller, state = state)
+    if (!DesktopNotifier.tryAcquireInstanceLock(dataDir)) {
+        DesktopNotifier.showAlreadyRunningNotice()
+        return
+    }
+
+    try {
+        application {
+            val controller = remember { XauDesktopController() }
+            val state by controller.uiState.collectAsState()
+            var windowVisible by remember { mutableStateOf(true) }
+            var restoreToken by remember { mutableStateOf(0) }
+            val appIcon = remember { DesktopNotifier.loadAppImage().toPainter() }
+
+            val windowTitle = remember(state.goldQuote, state.marketStatus) {
+                when {
+                    state.marketStatus.isClosed -> "XauCore — Marché fermé (${state.marketStatus.shortReasonFr})"
+                    state.goldQuote != null -> {
+                        val q = state.goldQuote!!
+                        val sign = if (q.changePercent >= 0) "+" else ""
+                        String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", q.price, sign, q.changePercent)
+                    }
+                    else -> "XauCore — Terminal XAUUSD"
+                }
+            }
+
+            DisposableEffect(Unit) {
+                DesktopNotifier.installTray(
+                    onOpen = {
+                        windowVisible = true
+                        restoreToken++
+                    },
+                    onRefresh = { controller.refreshAll(forceSynthesis = false) },
+                    onQuit = {
+                        controller.dispose()
+                        exitApplication()
+                    }
+                )
+                onDispose { controller.dispose() }
+            }
+
+            Window(
+                onCloseRequest = {
+                    if (state.settings.minimizeToTray && java.awt.SystemTray.isSupported()) {
+                        windowVisible = false
+                        DesktopNotifier.notify(
+                            title = "XauCore reste actif",
+                            body = "Surveillance et alertes actives près de l'horloge Windows.",
+                            soundEnabled = false
+                        )
+                    } else {
+                        controller.dispose()
+                        exitApplication()
+                    }
+                },
+                visible = windowVisible,
+                title = windowTitle,
+                icon = appIcon,
+                state = WindowState(size = DpSize(1200.dp, 780.dp))
+            ) {
+                window.minimumSize = Dimension(880, 620)
+                LaunchedEffect(restoreToken) {
+                    if (restoreToken > 0) {
+                        window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
+                XauCoreDesktopTheme(darkTheme = state.settings.darkTheme) {
+                    XauCoreDesktopApp(controller = controller, state = state)
+                }
+            }
         }
+    } catch (t: Throwable) {
+        DesktopNotifier.releaseInstanceLock()
+        DesktopNotifier.recordAndShowFatalError(crashFile, t)
     }
 }
 
@@ -156,26 +213,50 @@ private fun XauCoreDesktopApp(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = "XauCore Desktop",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
-                            val sync = state.lastRefreshMs?.let { " • Màj ${DesktopTimeFmt.clockHm(it)} EAT" }.orEmpty()
+                            val sync = state.lastRefreshMs?.let {
+                                val tag = if (state.isFromLocalCache) "Cache" else "Màj"
+                                " • $tag ${DesktopTimeFmt.clockHm(it)} EAT"
+                            }.orEmpty()
                             Text(
                                 text = "${state.statusText}$sync",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = mc.goldAccent
+                                color = mc.goldAccent,
+                                maxLines = 1
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.errorMessage?.let { err ->
                                 Text(
-                                    text = err.take(65),
+                                    text = err.take(55),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = mc.bearish
+                                    color = mc.bearish,
+                                    maxLines = 1
                                 )
                             }
+                            FilterChip(
+                                selected = state.settings.ecoMode4G,
+                                onClick = controller::toggleEcoMode4G,
+                                label = {
+                                    Text(
+                                        text = if (state.settings.ecoMode4G) {
+                                            "Éco 4G • ${DesktopDataUsageTracker.formatBytes(state.todayDataBytes)}"
+                                        } else {
+                                            DesktopDataUsageTracker.formatBytes(state.todayDataBytes)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = mc.bullishContainer,
+                                    selectedLabelColor = mc.bullish
+                                )
+                            )
                             if (state.isRefreshing) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
@@ -200,7 +281,8 @@ private fun XauCoreDesktopApp(
                             onRefresh = { controller.refreshAll(forceSynthesis = it) },
                             onOpenNews = { currentTab = DesktopTab.NEWS },
                             onOpenCalendar = { currentTab = DesktopTab.CALENDAR },
-                            onOpenMarket = { currentTab = DesktopTab.MARKET }
+                            onOpenMarket = { currentTab = DesktopTab.MARKET },
+                            onOpenSettings = { currentTab = DesktopTab.SETTINGS }
                         )
                         DesktopTab.MARKET -> DesktopMarketView(state = state)
                         DesktopTab.NEWS -> DesktopNewsView(state = state)

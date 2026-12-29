@@ -9,13 +9,93 @@ import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.Toolkit
 import java.awt.TrayIcon
+import java.awt.datatransfer.StringSelection
 import java.awt.image.BufferedImage
+import java.io.File
+import java.io.RandomAccessFile
 import java.net.URI
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.util.Date
 import javax.imageio.ImageIO
+import javax.swing.JOptionPane
+import javax.swing.SwingUtilities
 
 object DesktopNotifier {
     @Volatile
     private var trayIcon: TrayIcon? = null
+    private var instanceChannel: FileChannel? = null
+    private var instanceLock: FileLock? = null
+
+    fun tryAcquireInstanceLock(dataDir: File): Boolean {
+        return runCatching {
+            dataDir.mkdirs()
+            val lockFile = File(dataDir, "instance.lock")
+            val ch = RandomAccessFile(lockFile, "rw").channel
+            val lock = ch.tryLock()
+            if (lock == null) {
+                ch.close()
+                false
+            } else {
+                instanceChannel = ch
+                instanceLock = lock
+                true
+            }
+        }.getOrDefault(true)
+    }
+
+    fun releaseInstanceLock() {
+        runCatching { instanceLock?.release() }
+        runCatching { instanceChannel?.close() }
+        instanceLock = null
+        instanceChannel = null
+    }
+
+    fun recordAndShowFatalError(crashFile: File, throwable: Throwable) {
+        val text = buildString {
+            appendLine("=== XauCore Desktop Crash (${Date()}) ===")
+            appendLine("OS: ${System.getProperty("os.name")} ${System.getProperty("os.version")} (${System.getProperty("os.arch")})")
+            appendLine("Java: ${System.getProperty("java.version")} (${System.getProperty("java.vendor")})")
+            appendLine(throwable.stackTraceToString())
+        }
+        runCatching {
+            crashFile.parentFile?.mkdirs()
+            crashFile.writeText(text, Charsets.UTF_8)
+        }
+        runCatching {
+            val show = {
+                JOptionPane.showMessageDialog(
+                    null,
+                    "Une erreur est survenue au démarrage de XauCore :\n${throwable.message ?: throwable.javaClass.simpleName}\n\nJournal : ${crashFile.absolutePath}",
+                    "XauCore — Erreur",
+                    JOptionPane.ERROR_MESSAGE
+                )
+            }
+            if (SwingUtilities.isEventDispatchThread()) show() else SwingUtilities.invokeAndWait(show)
+        }
+    }
+
+    fun showAlreadyRunningNotice() {
+        runCatching {
+            JOptionPane.showMessageDialog(
+                null,
+                "XauCore Desktop est déjà en cours d'exécution.\nVérifiez la zone de notification près de l'horloge Windows.",
+                "XauCore déjà ouvert",
+                JOptionPane.INFORMATION_MESSAGE
+            )
+        }
+    }
+
+    fun updateTrayTooltip(text: String) {
+        val icon = trayIcon ?: return
+        runCatching { icon.toolTip = text.take(120) }
+    }
+
+    fun copyToClipboard(text: String) {
+        runCatching {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+        }
+    }
 
     fun loadAppImage(): BufferedImage {
         val fromRes = DesktopNotifier::class.java.getResourceAsStream("/xaucore_bull.png")

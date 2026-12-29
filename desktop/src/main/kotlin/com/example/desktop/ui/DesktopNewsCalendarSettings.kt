@@ -3,9 +3,13 @@ package com.example.desktop.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -50,6 +54,7 @@ import com.example.model.SourceAvailability
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopNewsView(state: DesktopUiState) {
     val mc = LocalMarketColors.current
@@ -65,33 +70,61 @@ fun DesktopNewsView(state: DesktopUiState) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Rechercher (Fed, CPI, DXY, Or...)") },
-                singleLine = true,
-                modifier = Modifier.weight(1f)
-            )
-            FilterChip(selected = biasFilter == null && !onlyHigh, onClick = { biasFilter = null; onlyHigh = false }, label = { Text("Tous (${state.articles.size})") })
-            FilterChip(selected = biasFilter == DirectionalBias.HAUSSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.HAUSSIER) null else DirectionalBias.HAUSSIER }, label = { Text("Haussier") })
-            FilterChip(selected = biasFilter == DirectionalBias.BAISSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.BAISSIER) null else DirectionalBias.BAISSIER }, label = { Text("Baissier") })
-            FilterChip(selected = onlyHigh, onClick = { onlyHigh = !onlyHigh }, label = { Text("Impact ≥ 7") })
-        }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val twoCols = maxWidth >= 1080.dp
+        val rows = remember(filtered, twoCols) { if (twoCols) filtered.chunked(2) else filtered.map { listOf(it) } }
 
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(filtered, key = { it.id }) { art ->
-                DesktopCard(modifier = Modifier.clickable { DesktopNotifier.openExternalUrl(art.url) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${art.sourceName} • ${DesktopTimeFmt.dateTime(art.publishedAtEpochMs)} EAT", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
-                            if (art.isAnalyzed) BiasPill(art.bias, "${art.bias.shortFr} • ${art.impactScore}/10 • ${art.conviction}%")
-                        }
-                        Text(art.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                        Text(art.summaryFr, style = MaterialTheme.typography.bodySmall)
-                        if (art.economicReasonFr.isNotBlank()) {
-                            Text(art.economicReasonFr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Rechercher (Fed, CPI, DXY, Or...)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(if (twoCols) 0.42f else 1f)
+                )
+                FilterChip(selected = biasFilter == null && !onlyHigh, onClick = { biasFilter = null; onlyHigh = false }, label = { Text("Tous (${state.articles.size})") })
+                FilterChip(selected = biasFilter == DirectionalBias.HAUSSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.HAUSSIER) null else DirectionalBias.HAUSSIER }, label = { Text("Haussier") })
+                FilterChip(selected = biasFilter == DirectionalBias.BAISSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.BAISSIER) null else DirectionalBias.BAISSIER }, label = { Text("Baissier") })
+                FilterChip(selected = onlyHigh, onClick = { onlyHigh = !onlyHigh }, label = { Text("Impact ≥ 7") })
+            }
+
+            if (filtered.isEmpty()) {
+                DesktopCard {
+                    Text(
+                        text = if (state.articles.isEmpty()) "Aucune actualité chargée pour le moment." else "Aucune dépêche ne correspond à ce filtre.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(rows, key = { it.first().id }) { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                            pair.forEach { art ->
+                                DesktopCard(
+                                    modifier = Modifier.weight(1f).clickable { DesktopNotifier.openExternalUrl(art.url) }
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("${art.sourceName} • ${DesktopTimeFmt.dateTime(art.publishedAtEpochMs)} EAT", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
+                                            if (art.isAnalyzed) BiasPill(art.bias, "${art.bias.shortFr} • ${art.impactScore}/10 • ${art.conviction}%")
+                                        }
+                                        Text(art.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                        Text(art.summaryFr, style = MaterialTheme.typography.bodySmall)
+                                        if (art.economicReasonFr.isNotBlank()) {
+                                            Text(art.economicReasonFr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                            if (twoCols && pair.size == 1) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -100,6 +133,7 @@ fun DesktopNewsView(state: DesktopUiState) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
     val mc = LocalMarketColors.current
@@ -127,7 +161,11 @@ fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
     val holidays = remember { GoldMarketHours.upcomingHolidays(limit = 6) }
 
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilterChip(selected = !onlyHigh && !onlyUsd && !onlyPublished, onClick = { onlyHigh = false; onlyUsd = false; onlyPublished = false }, label = { Text("Tous (${events.size})") })
                 FilterChip(selected = onlyHigh, onClick = { onlyHigh = !onlyHigh }, label = { Text("Fort impact") })
@@ -222,6 +260,7 @@ fun DesktopCalendarView(state: DesktopUiState, onRefreshCalendar: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopSettingsView(
     state: DesktopUiState,
@@ -237,131 +276,156 @@ fun DesktopSettingsView(
     var targetDraft by remember(s.customAlertPrice) { mutableStateOf(s.customAlertPrice?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
-                // Alerts Card
-                DesktopCard(modifier = Modifier.weight(1f)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("ALERTES BUREAU WINDOWS", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                        SettingSwitch("Annonces majeures (15 min + Actuel)", s.macroAlertsEnabled) { v -> onUpdateSettings { it.copy(macroAlertsEnabled = v) } }
-                        SettingSwitch("Dépêches fort impact (≥ 8/10)", s.highImpactNewsAlertsEnabled) { v -> onUpdateSettings { it.copy(highImpactNewsAlertsEnabled = v) } }
-                        SettingSwitch("Cassure PDH / PDL / Asie", s.levelBreakAlertsEnabled) { v -> onUpdateSettings { it.copy(levelBreakAlertsEnabled = v) } }
-                        SettingSwitch("Rappel réouverture (15 min avant)", s.reopenAlertsEnabled) { v -> onUpdateSettings { it.copy(reopenAlertsEnabled = v) } }
-                        SettingSwitch("Alerte spike volatilité (< 2 min)", s.spikeAlertsEnabled) { v -> onUpdateSettings { it.copy(spikeAlertsEnabled = v) } }
-                        if (s.spikeAlertsEnabled) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(3.0, 5.0, 8.0, 12.0).forEach { thr ->
-                                    FilterChip(selected = s.spikeAlertThresholdUsd == thr, onClick = { onUpdateSettings { it.copy(spikeAlertThresholdUsd = thr) } }, label = { Text("${thr.toInt()} $") })
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 1000.dp
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                val alertsCard: @Composable (Modifier) -> Unit = { mod ->
+                    DesktopCard(modifier = mod) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("ALERTES BUREAU WINDOWS", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                            SettingSwitch("Annonces majeures (15 min + Actuel)", s.macroAlertsEnabled) { v -> onUpdateSettings { it.copy(macroAlertsEnabled = v) } }
+                            SettingSwitch("Dépêches fort impact (≥ 8/10)", s.highImpactNewsAlertsEnabled) { v -> onUpdateSettings { it.copy(highImpactNewsAlertsEnabled = v) } }
+                            SettingSwitch("Cassure PDH / PDL / Asie", s.levelBreakAlertsEnabled) { v -> onUpdateSettings { it.copy(levelBreakAlertsEnabled = v) } }
+                            SettingSwitch("Rappel réouverture (15 min avant)", s.reopenAlertsEnabled) { v -> onUpdateSettings { it.copy(reopenAlertsEnabled = v) } }
+                            SettingSwitch("Alerte spike volatilité (< 2 min)", s.spikeAlertsEnabled) { v -> onUpdateSettings { it.copy(spikeAlertsEnabled = v) } }
+                            if (s.spikeAlertsEnabled) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(3.0, 5.0, 8.0, 12.0).forEach { thr ->
+                                        FilterChip(selected = s.spikeAlertThresholdUsd == thr, onClick = { onUpdateSettings { it.copy(spikeAlertThresholdUsd = thr) } }, label = { Text("${thr.toInt()} $") })
+                                    }
                                 }
                             }
-                        }
-                        SettingSwitch("Alerte spread anormal", s.spreadAlertsEnabled) { v -> onUpdateSettings { it.copy(spreadAlertsEnabled = v) } }
-                        if (s.spreadAlertsEnabled) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0.50, 0.80, 1.20, 1.80).forEach { thr ->
-                                    FilterChip(selected = s.spreadAlertThresholdUsd == thr, onClick = { onUpdateSettings { it.copy(spreadAlertThresholdUsd = thr) } }, label = { Text(String.format(Locale.US, "%.2f $", thr)) })
+                            SettingSwitch("Alerte spread anormal", s.spreadAlertsEnabled) { v -> onUpdateSettings { it.copy(spreadAlertsEnabled = v) } }
+                            if (s.spreadAlertsEnabled) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0.50, 0.80, 1.20, 1.80).forEach { thr ->
+                                        FilterChip(selected = s.spreadAlertThresholdUsd == thr, onClick = { onUpdateSettings { it.copy(spreadAlertThresholdUsd = thr) } }, label = { Text(String.format(Locale.US, "%.2f $", thr)) })
+                                    }
                                 }
                             }
+                            SettingSwitch("Son système lors des alertes", s.soundEnabled) { v -> onUpdateSettings { it.copy(soundEnabled = v) } }
+                            SettingSwitch("Rester actif près de l'horloge Windows (à la fermeture)", s.minimizeToTray) { v -> onUpdateSettings { it.copy(minimizeToTray = v) } }
+                            StatDivider()
+                            Text("PRIX CIBLE XAUUSD", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(targetDraft, { targetDraft = it }, singleLine = true, placeholder = { Text("Ex: 2950.00") }, modifier = Modifier.weight(1f))
+                                FilterChip(selected = s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = true) } }, label = { Text("≥") })
+                                FilterChip(selected = !s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = false) } }, label = { Text("≤") })
+                                Button(onClick = {
+                                    val v = targetDraft.replace(",", ".").toDoubleOrNull()
+                                    onUpdateSettings { it.copy(customAlertPrice = v?.takeIf { p -> p > 0.0 }) }
+                                }) { Text("OK") }
+                            }
+                            OutlinedButton(onClick = onTestNotification, modifier = Modifier.fillMaxWidth()) { Text("Tester la notification Windows") }
                         }
-                        SettingSwitch("Son système lors des alertes", s.soundEnabled) { v -> onUpdateSettings { it.copy(soundEnabled = v) } }
-                        StatDivider()
-                        Text("PRIX CIBLE XAUUSD", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(targetDraft, { targetDraft = it }, singleLine = true, placeholder = { Text("Ex: 2950.00") }, modifier = Modifier.weight(1f))
-                            FilterChip(selected = s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = true) } }, label = { Text("≥") })
-                            FilterChip(selected = !s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = false) } }, label = { Text("≤") })
-                            Button(onClick = {
-                                val v = targetDraft.replace(",", ".").toDoubleOrNull()
-                                onUpdateSettings { it.copy(customAlertPrice = v?.takeIf { p -> p > 0.0 }) }
-                            }) { Text("OK") }
-                        }
-                        OutlinedButton(onClick = onTestNotification, modifier = Modifier.fillMaxWidth()) { Text("Tester la notification Windows") }
                     }
                 }
 
-                // Right Column: AI Key + Data + Sources
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    DesktopCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("CLÉ API GEMINI", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                            OutlinedTextField(
-                                value = apiKeyDraft,
-                                onValueChange = { apiKeyDraft = it; savedMsg = null },
-                                singleLine = true,
-                                placeholder = { Text("Collez votre clé AIza...") },
-                                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        onUpdateSettings { it.copy(geminiApiKey = apiKeyDraft.trim()) }
-                                        savedMsg = "Clé enregistrée localement sur ce PC."
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = mc.goldAccent, contentColor = MaterialTheme.colorScheme.onPrimary)
-                                ) { Text("Enregistrer") }
-                                OutlinedButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Masquer" else "Afficher") }
-                            }
-                            savedMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = mc.bullish) }
-                        }
-                    }
-
-                    DesktopCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("DONNÉES & AFFICHAGE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                            SettingSwitch("Thème sombre (Terminal)", s.darkTheme) { v -> onUpdateSettings { it.copy(darkTheme = v) } }
-                            Text("Actualisation Spot (secondes)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0 to "Off", 10 to "10s", 20 to "20s", 30 to "30s", 60 to "60s").forEach { (sec, label) ->
-                                    FilterChip(selected = s.spotPollingSeconds == sec, onClick = { onUpdateSettings { it.copy(spotPollingSeconds = sec) } }, label = { Text(label) })
+                val rightCol: @Composable (Modifier) -> Unit = { mod ->
+                    Column(mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        DesktopCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("CLÉ API GEMINI", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                OutlinedTextField(
+                                    value = apiKeyDraft,
+                                    onValueChange = { apiKeyDraft = it; savedMsg = null },
+                                    singleLine = true,
+                                    placeholder = { Text("Collez votre clé AIza...") },
+                                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            onUpdateSettings { it.copy(geminiApiKey = apiKeyDraft.trim()) }
+                                            savedMsg = "Clé enregistrée localement sur ce PC."
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = mc.goldAccent, contentColor = MaterialTheme.colorScheme.onPrimary)
+                                    ) { Text("Enregistrer") }
+                                    OutlinedButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Masquer" else "Afficher") }
                                 }
-                            }
-                            Text("Actualisation News / IA (minutes)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, label) ->
-                                    FilterChip(selected = s.autoRefreshMinutes == m, onClick = { onUpdateSettings { it.copy(autoRefreshMinutes = m) } }, label = { Text(label) })
-                                }
-                            }
-                            KeyValueRow("Consommation aujourd'hui", DesktopDataUsageTracker.formatBytes(state.todayDataBytes), mc.goldAccent)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(onClick = onResetDataUsage) { Text("Réinitialiser compteur") }
-                                OutlinedButton(onClick = onClearCache) { Text("Vider cache & actualiser") }
+                                savedMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = mc.bullish) }
                             }
                         }
-                    }
 
-                    DesktopCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("SOURCES RSS ACTIVES", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                            NewsSourceCatalog.rssNewsSources.forEach { src ->
-                                val enabled = src.id !in s.disabledSourceIds
-                                val health = state.sourceHealth.firstOrNull { it.sourceId == src.id }
-                                val statusTxt = when (health?.availability) {
-                                    SourceAvailability.ONLINE -> "En ligne (${health.itemCount})"
-                                    SourceAvailability.UNAVAILABLE -> "Indispo"
-                                    SourceAvailability.DISABLED -> "Off"
-                                    null -> "—"
+                        DesktopCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("DONNÉES & AFFICHAGE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                SettingSwitch("Thème sombre (Terminal)", s.darkTheme) { v -> onUpdateSettings { it.copy(darkTheme = v) } }
+                                SettingSwitch("Mode partage 4G (Éco mégas : 60s / 30m)", s.ecoMode4G) { v -> onUpdateSettings { it.copy(ecoMode4G = v) } }
+                                if (s.ecoMode4G) {
+                                    Text(
+                                        "Mode Éco actif : Spot min 60s, News/IA min 30m, niveaux H1 toutes les 10m.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = mc.bullish
+                                    )
                                 }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(src.name, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
-                                        Text(statusTxt, style = MaterialTheme.typography.labelSmall, color = if (health?.availability == SourceAvailability.ONLINE) mc.bullish else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Actualisation Spot (secondes)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0 to "Off", 10 to "10s", 20 to "20s", 30 to "30s", 60 to "60s").forEach { (sec, label) ->
+                                        FilterChip(selected = s.spotPollingSeconds == sec, onClick = { onUpdateSettings { it.copy(spotPollingSeconds = sec) } }, label = { Text(label) })
                                     }
-                                    Switch(checked = enabled, onCheckedChange = { on ->
-                                        onUpdateSettings { prev ->
-                                            val set = prev.disabledSourceIds.toMutableSet()
-                                            if (on) set.remove(src.id) else set.add(src.id)
-                                            prev.copy(disabledSourceIds = set)
-                                        }
-                                    })
+                                }
+                                Text("Actualisation News / IA (minutes)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, label) ->
+                                        FilterChip(selected = s.autoRefreshMinutes == m, onClick = { onUpdateSettings { it.copy(autoRefreshMinutes = m) } }, label = { Text(label) })
+                                    }
+                                }
+                                KeyValueRow("Consommation aujourd'hui", DesktopDataUsageTracker.formatBytes(state.todayDataBytes), mc.goldAccent)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(onClick = onResetDataUsage) { Text("Réinitialiser compteur") }
+                                    OutlinedButton(onClick = onClearCache) { Text("Vider cache & actualiser") }
                                 }
                             }
                         }
+
+                        DesktopCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("SOURCES RSS ACTIVES", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                NewsSourceCatalog.rssNewsSources.forEach { src ->
+                                    val enabled = src.id !in s.disabledSourceIds
+                                    val health = state.sourceHealth.firstOrNull { it.sourceId == src.id }
+                                    val statusTxt = when (health?.availability) {
+                                        SourceAvailability.ONLINE -> "En ligne (${health.itemCount})"
+                                        SourceAvailability.UNAVAILABLE -> "Indispo"
+                                        SourceAvailability.DISABLED -> "Off"
+                                        null -> "—"
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(src.name, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                                            Text(statusTxt, style = MaterialTheme.typography.labelSmall, color = if (health?.availability == SourceAvailability.ONLINE) mc.bullish else MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                        Switch(checked = enabled, onCheckedChange = { on ->
+                                            onUpdateSettings { prev ->
+                                                val set = prev.disabledSourceIds.toMutableSet()
+                                                if (on) set.remove(src.id) else set.add(src.id)
+                                                prev.copy(disabledSourceIds = set)
+                                            }
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isWide) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
+                        alertsCard(Modifier.weight(1f))
+                        rightCol(Modifier.weight(1f))
+                    }
+                } else {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        alertsCard(Modifier.fillMaxWidth())
+                        rightCol(Modifier.fillMaxWidth())
                     }
                 }
             }
