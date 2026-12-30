@@ -264,10 +264,11 @@ class DesktopGeminiAnalyzer {
             appendLine("Synthèse XAUUSD (heure Madagascar EAT : ${timeFmt.format(Date())}).")
             goldQuote?.let {
                 val pctTag = if (hasRealChange) " (${String.format(Locale.US, "%+.2f%%", it.changePercent)})" else ""
-                appendLine("XAUUSD: ${String.format(Locale.US, "%.2f", it.price)}$pctTag")
+                appendLine("XAUUSD Spot: ${String.format(Locale.US, "%.2f", it.price)} USD$pctTag")
             }
             confluence?.dxy?.let { appendLine("DXY: ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
             confluence?.us10y?.let { appendLine("US10Y: ${String.format(Locale.US, "%.2f%%", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
+            appendLine("Règles : écris les prix en USD ou $ (jamais EAT après un prix) ; donne les convictions en pourcentage entier de 0 à 100 (ex: 75 pour 75%, jamais 0 à 10).")
             appendLine("News :")
             top.forEach { appendLine("- [${it.bias.shortFr} ${it.impactScore}/10] ${it.summaryFr}") }
             appendLine("Prochaines annonces :")
@@ -283,12 +284,12 @@ class DesktopGeminiAnalyzer {
                 "properties",
                 JSONObject()
                     .put("globalBias", JSONObject().put("type", "STRING").put("enum", biasEnum))
-                    .put("globalConviction", JSONObject().put("type", "INTEGER"))
+                    .put("globalConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier entre 0 et 100 (ex: 75 pour 75%, jamais 0 à 10)"))
                     .put("scalpingBias", JSONObject().put("type", "STRING").put("enum", biasEnum))
-                    .put("scalpingConviction", JSONObject().put("type", "INTEGER"))
+                    .put("scalpingConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier entre 0 et 100 (ex: 70 pour 70%, jamais 0 à 10)"))
                     .put("scalpingBriefFr", JSONObject().put("type", "STRING"))
                     .put("intradayBias", JSONObject().put("type", "STRING").put("enum", biasEnum))
-                    .put("intradayConviction", JSONObject().put("type", "INTEGER"))
+                    .put("intradayConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier entre 0 et 100 (ex: 70 pour 70%, jamais 0 à 10)"))
                     .put("intradayBriefFr", JSONObject().put("type", "STRING"))
                     .put("sessionHeadlineFr", JSONObject().put("type", "STRING"))
                     .put("sessionBriefFr", JSONObject().put("type", "STRING"))
@@ -312,7 +313,7 @@ class DesktopGeminiAnalyzer {
         val json = callGemini(apiKey, prompt, schema, 2048)
         val root = JSONObject(json)
         val gBias = DirectionalBias.fromRaw(root.optString("globalBias"))
-        val gConv = root.optInt("globalConviction", 50).coerceIn(0, 100)
+        val gConv = normalizeConviction(root.optInt("globalConviction", 50))
         val dArr = root.optJSONArray("drivers")
         val drivers = buildList {
             if (dArr != null) for (i in 0 until dArr.length()) {
@@ -332,12 +333,17 @@ class DesktopGeminiAnalyzer {
             analyzedArticleCount = top.size,
             sourceHash = "${top.size}_${System.currentTimeMillis() / 60_000L}",
             scalpingBias = DirectionalBias.fromRaw(root.optString("scalpingBias").ifBlank { gBias.name }),
-            scalpingConviction = root.optInt("scalpingConviction", gConv).coerceIn(0, 100),
+            scalpingConviction = normalizeConviction(root.optInt("scalpingConviction", gConv)),
             scalpingBriefFr = root.optString("scalpingBriefFr").trim(),
             intradayBias = DirectionalBias.fromRaw(root.optString("intradayBias").ifBlank { gBias.name }),
-            intradayConviction = root.optInt("intradayConviction", gConv).coerceIn(0, 100),
+            intradayConviction = normalizeConviction(root.optInt("intradayConviction", gConv)),
             intradayBriefFr = root.optString("intradayBriefFr").trim()
         )
+    }
+
+    private fun normalizeConviction(raw: Int): Int {
+        val clamped = raw.coerceIn(0, 100)
+        return if (clamped in 1..10) clamped * 10 else clamped
     }
 
     suspend fun analyzeEventScenario(

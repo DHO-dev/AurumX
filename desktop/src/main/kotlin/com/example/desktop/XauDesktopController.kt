@@ -2,6 +2,7 @@ package com.example.desktop
 
 import com.example.desktop.ai.DesktopGeminiAnalyzer
 import com.example.desktop.data.DesktopDataUsageTracker
+import com.example.desktop.data.DesktopMacroIntelligenceClient
 import com.example.desktop.data.DesktopMarketClient
 import com.example.desktop.data.DesktopQuoteMeta
 import com.example.desktop.data.DesktopSettings
@@ -15,6 +16,7 @@ import com.example.model.GoldMarketHours
 import com.example.model.GoldMarketStatus
 import com.example.model.GoldSpotQuote
 import com.example.model.MacroConfluenceSnapshot
+import com.example.model.MacroTerminalBundle
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
 import com.example.model.SessionSynthesis
@@ -42,6 +44,8 @@ data class DesktopUiState(
     val goldQuote: GoldSpotQuote? = null,
     val quoteMeta: DesktopQuoteMeta = DesktopQuoteMeta(),
     val confluence: MacroConfluenceSnapshot? = null,
+    val macroBundle: MacroTerminalBundle = MacroTerminalBundle(),
+    val isMacroRefreshing: Boolean = false,
     val synthesis: SessionSynthesis? = null,
     val articles: List<NewsArticle> = emptyList(),
     val calendarEvents: List<EconomicEvent> = emptyList(),
@@ -63,6 +67,7 @@ class XauDesktopController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val storage = DesktopStorage()
     private val client = DesktopMarketClient(storage)
+    private val macroClient = DesktopMacroIntelligenceClient(storage)
     private val analyzer = DesktopGeminiAnalyzer()
 
     private val _uiState = MutableStateFlow(DesktopUiState(settings = storage.settings.value))
@@ -90,6 +95,7 @@ class XauDesktopController {
 
     init {
         DesktopDataUsageTracker.init(storage.getUsageFile())
+        _uiState.value = _uiState.value.copy(macroBundle = macroClient.loadCached())
         restoreSnapshot()
         scope.launch {
             storage.settings.collect { s ->
@@ -399,6 +405,14 @@ class XauDesktopController {
                     }
                     val m = async { client.fetchMacroConfluence(includeKeyLevels = true, cachedKeyLevels = curState.confluence?.keyLevels) }
                     val f = enabledRss.map { src -> async { client.fetchNewsSource(src) } }.awaitAll()
+                    val mb = async {
+                        runCatching {
+                            macroClient.fetchBundle(forceRefresh = false, ecoMode = curState.settings.ecoMode4G)
+                        }.getOrNull()
+                    }
+                    mb.await()?.takeIf { it.hasAnyData }?.let { freshBundle ->
+                        _uiState.value = _uiState.value.copy(macroBundle = freshBundle)
+                    }
                     Triple(q.await(), m.await(), f)
                 }
 
@@ -731,9 +745,27 @@ class XauDesktopController {
 
     fun resetDataUsage() = DesktopDataUsageTracker.reset()
 
+    fun refreshMacroBundle(forceRefresh: Boolean = true) {
+        if (_uiState.value.isMacroRefreshing) return
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isMacroRefreshing = true)
+            try {
+                val eco = _uiState.value.settings.ecoMode4G
+                val updated = macroClient.fetchBundle(forceRefresh = forceRefresh, ecoMode = eco)
+                if (updated.hasAnyData) {
+                    _uiState.value = _uiState.value.copy(macroBundle = updated, statusText = "Données macro actualisées")
+                }
+            } finally {
+                _uiState.value = _uiState.value.copy(isMacroRefreshing = false)
+            }
+        }
+    }
+
     fun clearCacheAndRefresh() {
         storage.clearHttpValidators()
         storage.clearSnapshot()
+        macroClient.clearCache()
+        _uiState.value = _uiState.value.copy(macroBundle = MacroTerminalBundle())
         refreshAll(forceSynthesis = true)
     }
 

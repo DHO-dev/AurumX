@@ -753,7 +753,7 @@ class MarketFeedClient(
     }
 
     private fun fetchTradingViewXauSpot(): TradingViewSpotSnapshot? {
-        val tickers = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "FOREXCOM:XAUUSD")
+        val tickers = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "FOREXCOM:XAUUSD", "CAPITALCOM:GOLD", "TVC:GOLD")
         val payload = JSONObject()
             .put(
                 "symbols",
@@ -761,41 +761,64 @@ class MarketFeedClient(
                     .put("tickers", JSONArray(tickers))
                     .put("query", JSONObject().put("types", JSONArray()))
             )
-            .put("columns", JSONArray(listOf("name", "close", "change", "open")))
+            .put("columns", JSONArray(listOf("name", "close", "change", "change_abs", "open")))
             .toString()
 
-        val request = Request.Builder()
-            .url("https://scanner.tradingview.com/forex/scan")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
-            .header("Accept", "application/json")
-            .header("Origin", "https://www.tradingview.com")
-            .header("Referer", "https://www.tradingview.com/")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
+        val bySymbol = mutableMapOf<String, TradingViewSpotSnapshot>()
+        val endpoints = listOf(
+            "https://scanner.tradingview.com/cfd/scan",
+            "https://scanner.tradingview.com/forex/scan",
+            "https://scanner.tradingview.com/global/scan"
+        )
+        for (url in endpoints) {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.tradingview.com")
+                .header("Referer", "https://www.tradingview.com/")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
 
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            val body = response.body?.string().orEmpty()
-            val data = JSONObject(body).optJSONArray("data") ?: return null
-            val bySymbol = mutableMapOf<String, TradingViewSpotSnapshot>()
-            for (i in 0 until data.length()) {
-                val entry = data.optJSONObject(i) ?: continue
-                val sym = entry.optString("s")
-                val cols = entry.optJSONArray("d") ?: continue
-                val close = cols.optDouble(1, Double.NaN)
-                val change = cols.optDouble(2, Double.NaN)
-                if (close.isNaN() || close <= 0.0 || change.isNaN()) continue
-                val factor = 1.0 + (change / 100.0)
-                val prevClose = if (factor > 0.0) close / factor else Double.NaN
-                bySymbol[sym] = TradingViewSpotSnapshot(
-                    symbol = sym,
-                    price = close,
-                    prevClose = prevClose,
-                    changePct = change
-                )
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val body = response.body?.string().orEmpty()
+                    val data = JSONObject(body).optJSONArray("data") ?: return@use
+                    for (i in 0 until data.length()) {
+                        val entry = data.optJSONObject(i) ?: continue
+                        val sym = entry.optString("s")
+                        val cols = entry.optJSONArray("d") ?: continue
+                        val close = cols.optDouble(1, Double.NaN)
+                        if (close.isNaN() || close <= 0.0) continue
+                        val change = cols.optDouble(2, Double.NaN)
+                        val changeAbs = cols.optDouble(3, Double.NaN)
+                        val open = cols.optDouble(4, Double.NaN)
+                        val prevClose = when {
+                            !changeAbs.isNaN() && (close - changeAbs) > 0.0 -> close - changeAbs
+                            !change.isNaN() && (1.0 + (change / 100.0)) > 0.0 -> close / (1.0 + (change / 100.0))
+                            !open.isNaN() && open > 0.0 -> open
+                            else -> Double.NaN
+                        }
+                        val resolvedPct = when {
+                            !change.isNaN() -> change
+                            !prevClose.isNaN() && prevClose > 0.0 -> ((close - prevClose) / prevClose) * 100.0
+                            else -> Double.NaN
+                        }
+                        if (!resolvedPct.isNaN() || !prevClose.isNaN()) {
+                            bySymbol[sym] = TradingViewSpotSnapshot(
+                                symbol = sym,
+                                price = close,
+                                prevClose = prevClose,
+                                changePct = resolvedPct
+                            )
+                        }
+                    }
+                }
             }
-            return tickers.firstNotNullOfOrNull { bySymbol[it] } ?: bySymbol.values.firstOrNull()
+            if (bySymbol.containsKey("OANDA:XAUUSD") || bySymbol.containsKey("FX_IDC:XAUUSD")) break
         }
+        return tickers.firstNotNullOfOrNull { bySymbol[it] } ?: bySymbol.values.firstOrNull()
     }
 
     /**
@@ -808,11 +831,10 @@ class MarketFeedClient(
         val hour = cal.get(Calendar.HOUR_OF_DAY)
 
         val daysBack = when {
-            dow == Calendar.SUNDAY && hour >= 17 -> 2 // Active Mon session -> prev close was Fri 17:00 NY
-            dow == Calendar.MONDAY && hour < 17 -> 3  // Active Mon session -> prev close was Fri 17:00 NY
-            dow == Calendar.SUNDAY -> 3               // Weekend -> Thu 17:00 NY (prev close of Fri)
-            dow == Calendar.SATURDAY -> 2             // Weekend -> Thu 17:00 NY
-            dow == Calendar.FRIDAY && hour >= 17 -> 1 // Weekend just started -> Thu 17:00 NY
+            dow == Calendar.SUNDAY -> 2               // Friday 17:00 NY
+            dow == Calendar.MONDAY && hour < 17 -> 3  // Friday 17:00 NY
+            dow == Calendar.SATURDAY -> 1             // Friday 17:00 NY
+            dow == Calendar.FRIDAY && hour >= 17 -> 0 // Friday 17:00 NY (just closed)
             hour >= 17 -> 0                           // New daily session opened today at 17:00 NY
             else -> 1                                 // Yesterday 17:00 NY
         }
@@ -844,8 +866,8 @@ class MarketFeedClient(
             val meta = result.optJSONObject("meta") ?: return null
             val price = meta.optDouble("regularMarketPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
-            val prevClose = meta.optDouble("previousClose", Double.NaN)
-                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
+            val prevClose = meta.optDouble("regularMarketPreviousClose", Double.NaN)
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("previousClose", Double.NaN) else it }
 
             var nySessionClose = Double.NaN
             val timestamps = result.optJSONArray("timestamp")
@@ -918,7 +940,9 @@ class MarketFeedClient(
         }
     }
 
-    suspend fun fetchGoldReferenceQuote(): QuoteFetchResult = withContext(Dispatchers.IO) {
+    suspend fun fetchGoldReferenceQuote(
+        cachedKeyLevels: com.example.model.KeyMarketLevels? = null
+    ): QuoteFetchResult = withContext(Dispatchers.IO) {
         val source = NewsSourceCatalog.goldQuoteSource
         val now = System.currentTimeMillis()
         try {
@@ -957,48 +981,61 @@ class MarketFeedClient(
             val gpData = fetched.goldPriceOrg
             val yahooData = fetched.yahooXauSpot
 
-            // Compute reliable NY-session reference close when TradingView and Yahoo lack it
-            val needsStooqFallback = tvData == null &&
-                yahooData?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 } == null &&
-                yahooData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 } == null
-            val stooqOpen = if (needsStooqFallback) {
+            val refPriceProbe = swissPrice ?: tvData?.price ?: gpData?.price ?: yahooData?.price
+            fun isNonFlat(prev: Double?): Boolean = prev != null && !prev.isNaN() && prev > 0.0 &&
+                (refPriceProbe == null || kotlin.math.abs(refPriceProbe - prev) / prev > 0.00001)
+
+            val hasPrimaryClose = isNonFlat(tvData?.prevClose) || isNonFlat(yahooData?.nySessionClose)
+            val gcSpot = if (!hasPrimaryClose) {
+                runCatching { fetchYahooChartQuote("GC=F", now) }.getOrNull()
+            } else null
+            val stooqOpen = if (!hasPrimaryClose && gcSpot == null && cachedKeyLevels?.previousDayClose == null) {
                 runCatching { fetchStooqSpotOpen() }.getOrNull()
-            } else {
-                null
-            }
+            } else null
 
             fun resolveChangePct(liveSpot: Double): Double {
-                // 1. TradingView (OANDA / FX_IDC / FOREXCOM) uses the standard 17:00 NY Forex daily close
-                val tvPrev = tvData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (tvPrev != null) {
-                    return ((liveSpot - tvPrev) / tvPrev) * 100.0
+                val candidates = mutableListOf<Double>()
+                // 1. TradingView (OANDA / FX_IDC / FOREXCOM / TVC) aligned with 17:00 NY Forex daily close
+                tvData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { prev ->
+                    candidates.add(((liveSpot - prev) / prev) * 100.0)
                 }
-                if (tvData != null && !tvData.changePct.isNaN()) {
-                    return tvData.changePct
+                tvData?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    candidates.add(pct)
                 }
-                // 2. Yahoo XAUUSD=X bar close at 17:00 NY session rollover
-                val yhNyClose = yahooData?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (yhNyClose != null) {
-                    return ((liveSpot - yhNyClose) / yhNyClose) * 100.0
+                // 2. Yahoo XAUUSD=X exact 17:00 NY session rollover H1 bar close
+                yahooData?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { yhNyClose ->
+                    candidates.add(((liveSpot - yhNyClose) / yhNyClose) * 100.0)
                 }
-                // 3. Yahoo XAUUSD=X metadata previousClose
-                val yhPrev = yahooData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (yhPrev != null) {
-                    return ((liveSpot - yhPrev) / yhPrev) * 100.0
+                // 3. Yahoo XAUUSD=X metadata regularMarketPreviousClose / previousClose
+                yahooData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { yhPrev ->
+                    candidates.add(((liveSpot - yhPrev) / yhPrev) * 100.0)
                 }
-                // 4. Stooq daily open
-                if (stooqOpen != null && stooqOpen > 0.0) {
-                    return ((liveSpot - stooqOpen) / stooqOpen) * 100.0
+                // 4. Cached/live real H1 previousDayClose (0 extra bytes!)
+                cachedKeyLevels?.previousDayClose?.takeIf { it > 0.0 }?.let { pdc ->
+                    candidates.add(((liveSpot - pdc) / pdc) * 100.0)
                 }
                 // 5. Gold Futures GC=F % change
-                val gcPct = runCatching { fetchYahooChartQuote("GC=F", now)?.changePct }
-                    .getOrNull()
-                    ?.takeIf { !it.isNaN() }
-                if (gcPct != null) return gcPct
-                // 6. GoldPrice.org last resort (can reflect delayed LBMA/NY midnight close)
-                val gpPrev = gpData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }
-                if (gpPrev != null) return ((liveSpot - gpPrev) / gpPrev) * 100.0
-                return gpData?.changePct?.takeIf { !it.isNaN() } ?: 0.0
+                gcSpot?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    candidates.add(pct)
+                }
+                // 6. GoldPrice.org xauClose / pcXau
+                gpData?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { gpPrev ->
+                    candidates.add(((liveSpot - gpPrev) / gpPrev) * 100.0)
+                }
+                gpData?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    candidates.add(pct)
+                }
+                // 7. Stooq daily open
+                stooqOpen?.takeIf { it > 0.0 }?.let { open ->
+                    candidates.add(((liveSpot - open) / open) * 100.0)
+                }
+                // 8. Real intraday todayOpen (0 extra bytes!)
+                cachedKeyLevels?.todayOpen?.takeIf { it > 0.0 }?.let { open ->
+                    candidates.add(((liveSpot - open) / open) * 100.0)
+                }
+                return candidates.firstOrNull { kotlin.math.abs(it) > 0.001 }
+                    ?: candidates.firstOrNull()
+                    ?: 0.0
             }
 
             val quote = when {
@@ -1017,7 +1054,7 @@ class MarketFeedClient(
                     GoldSpotQuote(
                         symbol = "XAUUSD Spot",
                         price = tvData.price,
-                        changePercent = tvData.changePct,
+                        changePercent = resolveChangePct(tvData.price),
                         updatedAtEpochMs = now,
                         sourceName = tvData.symbol
                     )

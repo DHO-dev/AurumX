@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Newspaper
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
@@ -77,6 +78,7 @@ import com.example.desktop.data.DesktopDataUsageTracker
 import com.example.desktop.tray.DesktopNotifier
 import com.example.desktop.ui.DesktopCalendarView
 import com.example.desktop.ui.DesktopDashboardView
+import com.example.desktop.ui.DesktopMacroView
 import com.example.desktop.ui.DesktopMarketView
 import com.example.desktop.ui.DesktopNewsView
 import com.example.desktop.ui.DesktopSettingsView
@@ -93,6 +95,7 @@ import java.util.Locale
 private enum class DesktopTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Synthèse", Icons.Default.Dashboard),
     MARKET("Marché", Icons.Default.CandlestickChart),
+    MACRO("Macro", Icons.Default.Public),
     NEWS("News", Icons.Default.Newspaper),
     CALENDAR("Agenda", Icons.Default.CalendarMonth),
     SETTINGS("Réglages", Icons.Default.Tune)
@@ -223,9 +226,10 @@ fun main() {
                             }
                             ev.isCtrlPressed && ev.key == Key.One -> { currentTab = DesktopTab.DASHBOARD; true }
                             ev.isCtrlPressed && ev.key == Key.Two -> { currentTab = DesktopTab.MARKET; true }
-                            ev.isCtrlPressed && ev.key == Key.Three -> { currentTab = DesktopTab.NEWS; true }
-                            ev.isCtrlPressed && ev.key == Key.Four -> { currentTab = DesktopTab.CALENDAR; true }
-                            ev.isCtrlPressed && ev.key == Key.Five -> { currentTab = DesktopTab.SETTINGS; true }
+                            ev.isCtrlPressed && ev.key == Key.Three -> { currentTab = DesktopTab.MACRO; true }
+                            ev.isCtrlPressed && ev.key == Key.Four -> { currentTab = DesktopTab.NEWS; true }
+                            ev.isCtrlPressed && ev.key == Key.Five -> { currentTab = DesktopTab.CALENDAR; true }
+                            ev.isCtrlPressed && ev.key == Key.Six -> { currentTab = DesktopTab.SETTINGS; true }
                             else -> false
                         }
                     } else false
@@ -376,8 +380,16 @@ private fun XauCoreDesktopApp(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
                                     selectedContainerColor = mc.bullishContainer,
                                     selectedLabelColor = mc.bullish
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = state.settings.ecoMode4G,
+                                    borderColor = MaterialTheme.colorScheme.outline,
+                                    selectedBorderColor = mc.bullish.copy(alpha = 0.6f)
                                 )
                             )
                             if (state.isRefreshing) {
@@ -414,9 +426,15 @@ private fun XauCoreDesktopApp(
                             onOpenNews = { onSelectTab(DesktopTab.NEWS) },
                             onOpenCalendar = { onSelectTab(DesktopTab.CALENDAR) },
                             onOpenMarket = { onSelectTab(DesktopTab.MARKET) },
+                            onOpenMacro = { onSelectTab(DesktopTab.MACRO) },
                             onOpenSettings = { onSelectTab(DesktopTab.SETTINGS) }
                         )
                         DesktopTab.MARKET -> DesktopMarketView(state = state)
+                        DesktopTab.MACRO -> DesktopMacroView(
+                            state = state,
+                            onRefreshMacro = { controller.refreshMacroBundle(forceRefresh = true) },
+                            onOpenNews = { onSelectTab(DesktopTab.NEWS) }
+                        )
                         DesktopTab.NEWS -> DesktopNewsView(
                             state = state,
                             onAnalyzePendingNews = controller::analyzePendingNewsOnly

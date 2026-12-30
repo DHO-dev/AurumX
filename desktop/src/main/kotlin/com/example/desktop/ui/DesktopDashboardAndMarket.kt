@@ -64,7 +64,8 @@ fun DesktopDashboardView(
     onOpenNews: () -> Unit,
     onOpenCalendar: () -> Unit,
     onOpenMarket: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenMacro: () -> Unit = {}
 ) {
     val mc = LocalMarketColors.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -115,6 +116,14 @@ fun DesktopDashboardView(
                     nowMs = nowMs,
                     isSniperActive = state.isSniperActive,
                     onOpenCalendar = onOpenCalendar
+                )
+            }
+
+            // PolairyX-style Macro US & Regime Quick Strip
+            item {
+                DesktopMacroQuickStrip(
+                    state = state,
+                    onOpenMacro = onOpenMacro
                 )
             }
 
@@ -502,7 +511,7 @@ private fun ConfluenceBreakdownCard(confluence: ConfluenceScore, onClick: (() ->
 }
 
 @Composable
-private fun QuoteMiniPill(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
+internal fun QuoteMiniPill(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
     Surface(
         shape = RoundedCornerShape(6.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,

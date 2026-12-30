@@ -19,6 +19,7 @@ import com.example.data.local.SourceHealthEntity
 import com.example.data.local.UserSettings
 import com.example.data.local.WidgetSnapshot
 import com.example.data.remote.MacroConfluenceClient
+import com.example.data.remote.MacroIntelligenceClient
 import com.example.data.remote.MarketFeedClient
 import com.example.data.remote.RssFeedParser
 import com.example.data.remote.XauCalendarFilter
@@ -30,6 +31,7 @@ import com.example.model.GoldSpotQuote
 import com.example.model.KeyMarketLevels
 import com.example.model.MacroConfluenceSnapshot
 import com.example.model.MacroSurpriseEvaluator
+import com.example.model.MacroTerminalBundle
 import com.example.model.NewsArticle
 import com.example.model.NewsSourceCatalog
 import com.example.model.RawNewsItem
@@ -112,11 +114,16 @@ class XauRepository(
 
     val todayDataBytes: StateFlow<Long> = DataUsageTracker.todayBytes
 
+    private val macroIntelClient = MacroIntelligenceClient(context)
+
     private val _goldQuote = MutableStateFlow<GoldSpotQuote?>(null)
     val goldQuote: StateFlow<GoldSpotQuote?> = _goldQuote.asStateFlow()
 
     private val _macroConfluence = MutableStateFlow<MacroConfluenceSnapshot?>(null)
     val macroConfluence: StateFlow<MacroConfluenceSnapshot?> = _macroConfluence.asStateFlow()
+
+    private val _macroBundle = MutableStateFlow(MacroTerminalBundle())
+    val macroBundle: StateFlow<MacroTerminalBundle> = _macroBundle.asStateFlow()
 
     private val _syncProgress = MutableStateFlow<SyncProgress>(SyncProgress.Idle)
     val syncProgress: StateFlow<SyncProgress> = _syncProgress.asStateFlow()
@@ -133,7 +140,27 @@ class XauRepository(
         DataUsageTracker.init(context)
         _goldQuote.value = snapshotCache.loadGoldQuote()
         _macroConfluence.value = snapshotCache.loadConfluence()
+        _macroBundle.value = macroIntelClient.loadCached()
         previousSpotPrice = _goldQuote.value?.price
+    }
+
+    suspend fun refreshMacroBundle(forceRefresh: Boolean = false) {
+        if (!isNetworkAvailable()) return
+        val currentSettings = settingsStore.settings.first()
+        val eco = currentSettings.ecoMobileDataEnabled && isMeteredMobileData()
+        runCatching {
+            macroIntelClient.fetchBundle(
+                forceRefresh = forceRefresh,
+                ecoMode = eco,
+                includeSlowData = true
+            )
+        }.onSuccess { updated ->
+            if (updated.hasAnyData) {
+                _macroBundle.value = updated
+            }
+        }.onFailure {
+            Log.w(TAG, "Macro bundle refresh failed", it)
+        }
     }
 
     fun resetDataUsage() {
@@ -158,7 +185,7 @@ class XauRepository(
         coroutineScope {
             val quoteDeferred = async {
                 if (NewsSourceCatalog.goldQuoteSource.id in currentSettings.disabledSourceIds) null
-                else runCatching { feedClient.fetchGoldReferenceQuote() }.getOrNull()
+                else runCatching { feedClient.fetchGoldReferenceQuote(cachedKeyLevels = cachedLevels) }.getOrNull()
             }
             val confluenceDeferred = async {
                 if (includeConfluence) {
@@ -179,11 +206,12 @@ class XauRepository(
                 _macroConfluence.value = confluence
                 snapshotCache.saveConfluence(confluence)
             }
+            val activeLevels = _macroConfluence.value?.keyLevels
             if (quoteResult?.quote != null) {
-                val freshQuote = quoteResult.quote
+                val freshQuote = reconcileQuoteWithLevels(quoteResult.quote, activeLevels)
                 _goldQuote.value = freshQuote
                 snapshotCache.saveGoldQuote(freshQuote)
-                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+                evaluatePriceAlerts(freshQuote, activeLevels, currentSettings)
             }
             if (quoteResult?.quote != null || confluence != null) {
                 syncHomeWidget()
@@ -203,15 +231,19 @@ class XauRepository(
         coroutineScope {
             val quoteDeferred = async {
                 if (NewsSourceCatalog.goldQuoteSource.id in currentSettings.disabledSourceIds) null
-                else runCatching { feedClient.fetchGoldReferenceQuote() }.getOrNull()
+                else runCatching {
+                    feedClient.fetchGoldReferenceQuote(cachedKeyLevels = _macroConfluence.value?.keyLevels)
+                }.getOrNull()
             }
             val calDeferred = async {
                 runCatching { feedClient.fetchEconomicCalendar(sniperMode = true) }.getOrNull()
             }
-            quoteDeferred.await()?.quote?.let { freshQuote ->
+            quoteDeferred.await()?.quote?.let { rawQuote ->
+                val activeLevels = _macroConfluence.value?.keyLevels
+                val freshQuote = reconcileQuoteWithLevels(rawQuote, activeLevels)
                 _goldQuote.value = freshQuote
                 snapshotCache.saveGoldQuote(freshQuote)
-                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+                evaluatePriceAlerts(freshQuote, activeLevels, currentSettings)
             }
             val calRes = calDeferred.await()
             if (calRes != null && calRes.health.availability == SourceAvailability.ONLINE && !calRes.notModified) {
@@ -251,6 +283,24 @@ class XauRepository(
         }
         dao.upsertSourceHealth(listOf(SourceHealthEntity.fromDomain(calRes.health)))
         return calRes.health.errorMessage ?: "Calendrier temporairement indisponible."
+    }
+
+    private fun reconcileQuoteWithLevels(
+        quote: GoldSpotQuote,
+        levels: KeyMarketLevels?
+    ): GoldSpotQuote {
+        if (kotlin.math.abs(quote.changePercent) > 0.001 || levels == null || quote.price <= 0.0) {
+            return quote
+        }
+        val ref = listOfNotNull(levels.previousDayClose, levels.todayOpen)
+            .firstOrNull { it.isFinite() && it > 100.0 && kotlin.math.abs(quote.price - it) > 0.01 }
+            ?: return quote
+        val pct = ((quote.price - ref) / ref) * 100.0
+        return if (pct.isFinite() && kotlin.math.abs(pct) < 25.0) {
+            quote.copy(changePercent = pct)
+        } else {
+            quote
+        }
     }
 
     private fun mergeCalendarEvent(
@@ -420,17 +470,25 @@ class XauRepository(
                 }
                 val quoteDeferred = async {
                     if (NewsSourceCatalog.goldQuoteSource.id in disabledIds) null
-                    else feedClient.fetchGoldReferenceQuote()
+                    else feedClient.fetchGoldReferenceQuote(cachedKeyLevels = _macroConfluence.value?.keyLevels)
                 }
                 val confluenceDeferred = async {
                     runCatching { confluenceClient.fetchSnapshot(now) }.getOrNull()
                 }
-                ParallelRefreshBundle(
+                val macroIntelDeferred = async {
+                    val eco = currentSettings.ecoMobileDataEnabled && isMeteredMobileData()
+                    runCatching {
+                        macroIntelClient.fetchBundle(forceRefresh = false, ecoMode = eco, includeSlowData = true)
+                    }.getOrNull()
+                }
+                val res = ParallelRefreshBundle(
                     newsResults = newsDeferred.awaitAll(),
                     calendarResult = calDeferred.await(),
                     quoteResult = quoteDeferred.await(),
                     confluence = confluenceDeferred.await()
                 )
+                macroIntelDeferred.await()?.takeIf { it.hasAnyData }?.let { _macroBundle.value = it }
+                res
             }
             val typedNewsResults = bundle.newsResults
             val typedCalendarResult = bundle.calendarResult
@@ -442,10 +500,12 @@ class XauRepository(
                 _macroConfluence.value = typedConfluence
                 snapshotCache.saveConfluence(typedConfluence)
             }
-            typedQuoteResult?.quote?.let { freshQuote ->
+            val activeLevels = _macroConfluence.value?.keyLevels
+            typedQuoteResult?.quote?.let { rawQuote ->
+                val freshQuote = reconcileQuoteWithLevels(rawQuote, activeLevels)
                 _goldQuote.value = freshQuote
                 snapshotCache.saveGoldQuote(freshQuote)
-                evaluatePriceAlerts(freshQuote, _macroConfluence.value?.keyLevels, currentSettings)
+                evaluatePriceAlerts(freshQuote, activeLevels, currentSettings)
             }
 
             // Preserve item count display on HTTP 304 Not Modified responses
@@ -794,6 +854,8 @@ class XauRepository(
         dao.clearCalendarEvents()
         dao.clearSynthesis()
         snapshotCache.clearSnapshots()
+        macroIntelClient.clearCache()
+        _macroBundle.value = MacroTerminalBundle()
         triggeredLevelAlerts.clear()
         recentSpotTicks.clear()
         lastSpikeAlertMs = 0L

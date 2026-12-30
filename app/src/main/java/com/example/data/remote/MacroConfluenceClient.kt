@@ -54,16 +54,6 @@ class MacroConfluenceClient {
                         .onFailure { Log.w(TAG, "TradingView macro scan failed", it) }
                         .getOrDefault(emptyMap())
                 }
-                val yahooDxyDeferred = async {
-                    runCatching { fetchYahooMacroQuote("DX-Y.NYB", "DXY", "Dollar Index (DXY)", "", nowMs) }
-                        .onFailure { Log.w(TAG, "Yahoo DXY fetch failed", it) }
-                        .getOrNull()
-                }
-                val yahooUs10yDeferred = async {
-                    runCatching { fetchYahooMacroQuote("^TNX", "US10Y", "Rendement US 10 ans", "%", nowMs) }
-                        .onFailure { Log.w(TAG, "Yahoo US10Y fetch failed", it) }
-                        .getOrNull()
-                }
                 val levelsDeferred = async {
                     if (!includeKeyLevels && cachedKeyLevels != null) {
                         cachedKeyLevels
@@ -100,7 +90,9 @@ class MacroConfluenceClient {
                         updatedAtEpochMs = nowMs,
                         sourceName = it.symbol
                     )
-                } ?: yahooDxyDeferred.await()
+                } ?: runCatching { fetchYahooMacroQuote("DX-Y.NYB", "DXY", "Dollar Index (DXY)", "", nowMs) }
+                    .onFailure { Log.w(TAG, "Yahoo DXY fetch failed", it) }
+                    .getOrNull()
 
                 val us10y = tvUs10y?.let {
                     MacroQuote(
@@ -112,7 +104,9 @@ class MacroConfluenceClient {
                         updatedAtEpochMs = nowMs,
                         sourceName = it.symbol
                     )
-                } ?: yahooUs10yDeferred.await()
+                } ?: runCatching { fetchYahooMacroQuote("^TNX", "US10Y", "Rendement US 10 ans", "%", nowMs) }
+                    .onFailure { Log.w(TAG, "Yahoo US10Y fetch failed", it) }
+                    .getOrNull()
 
                 val xagUsd = tvXag?.let {
                     MacroQuote(
@@ -173,7 +167,7 @@ class MacroConfluenceClient {
                     .put("tickers", JSONArray(tickers))
                     .put("query", JSONObject().put("types", JSONArray()))
             )
-            .put("columns", JSONArray(listOf("name", "close", "change")))
+            .put("columns", JSONArray(listOf("name", "close", "change", "change_abs")))
             .toString()
 
         val result = mutableMapOf<String, TvTickerQuote>()
@@ -185,7 +179,7 @@ class MacroConfluenceClient {
         for (url in endpoints) {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36")
                 .header("Accept", "application/json")
                 .header("Origin", "https://www.tradingview.com")
                 .header("Referer", "https://www.tradingview.com/")
@@ -200,10 +194,15 @@ class MacroConfluenceClient {
                         val sym = entry.optString("s")
                         val cols = entry.optJSONArray("d") ?: continue
                         val close = cols.optDouble(1, Double.NaN)
+                        if (close.isNaN() || close <= 0.0) continue
                         val change = cols.optDouble(2, Double.NaN)
-                        if (!close.isNaN() && close > 0.0 && !change.isNaN()) {
-                            result[sym] = TvTickerQuote(sym, close, change)
+                        val changeAbs = cols.optDouble(3, Double.NaN)
+                        val pct = when {
+                            !change.isNaN() -> change
+                            !changeAbs.isNaN() && (close - changeAbs) > 0.0 -> (changeAbs / (close - changeAbs)) * 100.0
+                            else -> continue
                         }
+                        result[sym] = TvTickerQuote(sym, close, pct)
                     }
                 }
             }
@@ -239,7 +238,8 @@ class MacroConfluenceClient {
                 ?: return null
             val price = meta.optDouble("regularMarketPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
-            val prevClose = meta.optDouble("previousClose", Double.NaN)
+            val prevClose = meta.optDouble("regularMarketPreviousClose", Double.NaN)
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("previousClose", Double.NaN) else it }
                 .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
             val changePct = if (!prevClose.isNaN() && prevClose > 0.0) {
                 ((price - prevClose) / prevClose) * 100.0

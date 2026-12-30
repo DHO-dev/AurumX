@@ -319,7 +319,9 @@ fun AurumXApp(
                         MarketScreen(
                             uiState = uiState,
                             isExpandedWidth = isExpandedDashboard,
-                            onRefresh = { viewModel.refresh(forceSynthesis = false) }
+                            onRefresh = { viewModel.refresh(forceSynthesis = false) },
+                            onRefreshMacro = { viewModel.refreshMacroBundle(forceRefresh = true) },
+                            onOpenArticle = { id -> navController.navigate("detail/$id") }
                         )
                     }
 

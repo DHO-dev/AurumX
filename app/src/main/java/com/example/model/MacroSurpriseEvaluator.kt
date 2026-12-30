@@ -165,7 +165,7 @@ object MacroSurpriseEvaluator {
     }
 
     fun normalizeMatchKey(title: String): String {
-        return title.lowercase(Locale.US)
+        val raw = title.lowercase(Locale.US)
             .replace("growth rate", "")
             .replace("final", "")
             .replace("flash", "")
@@ -177,5 +177,16 @@ object MacroSurpriseEvaluator {
             .replace("q/q", "qoq")
             .replace("y/y", "yoy")
             .replace(Regex("[^a-z0-9]"), "")
+        return when (raw) {
+            "mnichicagobusinessbarometer", "chicagobusinessbarometer", "chicagopmi" -> "chicagopmi"
+            "nonfarmpayrolls", "nonfarmemploymentchange", "usnonfarmpayrolls", "nfp" -> "nfp"
+            "initialjoblessclaims", "joblessclaims" -> "initialjoblessclaims"
+            "continuingjoblessclaims", "continuedclaims" -> "continuingjoblessclaims"
+            "ismmanufacturingpmi", "ismmanufacturing" -> "ismmanufacturingpmi"
+            "ismservicespmi", "ismnonmanufacturingpmi", "ismservices" -> "ismservicespmi"
+            "michiganconsumersentiment", "universityofmichiganconsumersentiment", "uomconsumersentiment" -> "michigansentiment"
+            "fedinterestratedecision", "fomcinterestratedecision", "interestratedecision" -> "fedratedecision"
+            else -> raw
+        }
     }
 }

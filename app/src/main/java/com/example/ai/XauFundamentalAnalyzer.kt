@@ -351,12 +351,12 @@ class XauFundamentalAnalyzer {
 
         val rootProps = JSONObject()
             .put("globalBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais fondamental global actuel sur XAUUSD"))
-            .put("globalConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction globale de 0 à 100"))
+            .put("globalConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier de conviction globale entre 0 et 100 (ex: 75 pour 75%, jamais 0 à 10)"))
             .put("scalpingBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais court terme Scalping M5-M15 (réaction aux dernières dépêches et annonces imminentes)"))
-            .put("scalpingConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction Scalping M5-M15 de 0 à 100"))
+            .put("scalpingConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier de conviction Scalping M5-M15 entre 0 et 100 (ex: 70 pour 70%, jamais 0 à 10)"))
             .put("scalpingBriefFr", JSONObject().put("type", "STRING").put("description", "Consigne Scalping M5-M15 en 1 phrase courte et directe"))
             .put("intradayBias", JSONObject().put("type", "STRING").put("enum", biasEnum).put("description", "Biais Day Trading H1-H4 (tendance macro de la journée, DXY, US10Y, banques centrales)"))
-            .put("intradayConviction", JSONObject().put("type", "INTEGER").put("description", "Conviction Day Trading H1-H4 de 0 à 100"))
+            .put("intradayConviction", JSONObject().put("type", "INTEGER").put("description", "Pourcentage entier de conviction Day Trading H1-H4 entre 0 et 100 (ex: 75 pour 75%, jamais 0 à 10)"))
             .put("intradayBriefFr", JSONObject().put("type", "STRING").put("description", "Consigne Day Trading H1-H4 en 1 phrase courte et directe"))
             .put("sessionHeadlineFr", JSONObject().put("type", "STRING").put("description", "Titre synthétique court de la session XAUUSD (max 10 mots)"))
             .put("sessionBriefFr", JSONObject().put("type", "STRING").put("description", "Synthèse opérationnelle en 2 phrases"))
@@ -549,6 +549,11 @@ class XauFundamentalAnalyzer {
                 .removeSuffix("```")
                 .trim()
         }
+        val firstBrace = cleaned.indexOf('{')
+        val lastBrace = cleaned.lastIndexOf('}')
+        if (firstBrace >= 0 && lastBrace > firstBrace) {
+            cleaned = cleaned.substring(firstBrace, lastBrace + 1)
+        }
         if (cleaned.isBlank()) {
             throw GeminiApiException(null, "Le modèle Gemini a renvoyé un texte vide.")
         }
@@ -731,12 +736,12 @@ class XauFundamentalAnalyzer {
             appendLine("1. SCALPING (M5-M15) : biais très court terme selon les dernières dépêches urgentes et la volatilité immédiate.")
             appendLine("2. DAY TRADING (H1-H4) : biais directeur de la journée selon la macro (Fed, DXY, US10Y, banques centrales).")
             appendLine("Heure actuelle à Madagascar (EAT / UTC+3) : ${timeFmt.format(Date())}")
-            appendLine("IMPORTANT : Toutes les heures citées dans ta réponse doivent être exclusivement à l'heure de Madagascar (EAT), jamais en UTC.")
+            appendLine("IMPORTANT : Toutes les heures citées dans ta réponse doivent être exclusivement à l'heure de Madagascar (EAT), jamais en UTC. Écris toujours le prix XAUUSD en USD ou $ (ex: 3 550.10 $), jamais suivi de EAT.")
             if (goldQuote != null || confluence?.dxy != null || confluence?.us10y != null || confluence?.keyLevels?.hasAnyLevel == true) {
                 appendLine()
                 appendLine("=== CONTEXTE MARCHÉ LIVE (CONFLUENCE) ===")
                 goldQuote?.let {
-                    appendLine("- XAUUSD Spot: ${String.format(Locale.US, "%.2f", it.price)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
+                    appendLine("- XAUUSD Spot: ${String.format(Locale.US, "%.2f", it.price)} $ (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
                 }
                 confluence?.dxy?.let {
                     appendLine("- DXY (Dollar Index): ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})")
@@ -798,7 +803,7 @@ class XauFundamentalAnalyzer {
         }
 
         val globalBias = DirectionalBias.fromRaw(root.optString("globalBias"))
-        val globalConviction = root.optInt("globalConviction", 50).coerceIn(0, 100)
+        val globalConviction = normalizeConviction(root.optInt("globalConviction", 50))
 
         return SessionSynthesis(
             globalBias = globalBias,
@@ -811,12 +816,17 @@ class XauFundamentalAnalyzer {
             analyzedArticleCount = topArticles.size,
             sourceHash = sourceHash,
             scalpingBias = DirectionalBias.fromRaw(root.optString("scalpingBias").ifBlank { globalBias.name }),
-            scalpingConviction = root.optInt("scalpingConviction", globalConviction).coerceIn(0, 100),
+            scalpingConviction = normalizeConviction(root.optInt("scalpingConviction", globalConviction)),
             scalpingBriefFr = root.optString("scalpingBriefFr").trim(),
             intradayBias = DirectionalBias.fromRaw(root.optString("intradayBias").ifBlank { globalBias.name }),
-            intradayConviction = root.optInt("intradayConviction", globalConviction).coerceIn(0, 100),
+            intradayConviction = normalizeConviction(root.optInt("intradayConviction", globalConviction)),
             intradayBriefFr = root.optString("intradayBriefFr").trim()
         )
+    }
+
+    private fun normalizeConviction(raw: Int): Int {
+        val clamped = raw.coerceIn(0, 100)
+        return if (clamped in 1..10) clamped * 10 else clamped
     }
 
     suspend fun analyzeCalendarEvents(

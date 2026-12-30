@@ -56,6 +56,8 @@ data class AurumUiState(
     val sourceHealth: List<SourceHealth> = emptyList(),
     val goldQuote: GoldSpotQuote? = null,
     val macroConfluence: MacroConfluenceSnapshot? = null,
+    val macroBundle: com.example.model.MacroTerminalBundle = com.example.model.MacroTerminalBundle(),
+    val isMacroRefreshing: Boolean = false,
     val syncProgress: SyncProgress = SyncProgress.Idle,
     val isSpotPollingActive: Boolean = false,
     val isEcoWeekendPaused: Boolean = false,
@@ -97,6 +99,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSpotPollingActive = MutableStateFlow(false)
     private val _isSniperActive = MutableStateFlow(false)
     private val _isCalendarRefreshing = MutableStateFlow(false)
+    private val _isMacroRefreshing = MutableStateFlow(false)
 
     private var refreshJob: Job? = null
     private var autoRefreshLoopJob: Job? = null
@@ -108,9 +111,13 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         repository.articles,
         repository.calendarEvents,
         repository.sourceHealth,
-        combine(repository.goldQuote, repository.macroConfluence) { q, c -> q to c }
-    ) { synthesis, articles, events, health, (quote, confluence) ->
-        BaseMarketSnapshot(synthesis, articles, events, health, quote, confluence)
+        combine(
+            repository.goldQuote,
+            repository.macroConfluence,
+            repository.macroBundle
+        ) { q, c, b -> Triple(q, c, b) }
+    ) { synthesis, articles, events, health, (quote, confluence, bundle) ->
+        BaseMarketSnapshot(synthesis, articles, events, health, quote, confluence, bundle)
     }
 
     val uiState: StateFlow<AurumUiState> = combine(
@@ -122,9 +129,9 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             _lastError,
             _lastRefreshEpochMs,
             _isSpotPollingActive,
-            combine(_isSniperActive, _isCalendarRefreshing) { s, c -> s to c }
-        ) { err, ts, polling, (sniper, calRefreshing) ->
-            StatusFlags(err, ts, polling, sniper, calRefreshing)
+            combine(_isSniperActive, _isCalendarRefreshing, _isMacroRefreshing) { s, c, m -> Triple(s, c, m) }
+        ) { err, ts, polling, (sniper, calRefreshing, macroRefreshing) ->
+            StatusFlags(err, ts, polling, sniper, calRefreshing, macroRefreshing)
         }
     ) { base, progress, (settings, dataBytes), filter, flags ->
         val filtered = base.articles.filter { article ->
@@ -153,6 +160,8 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
             sourceHealth = base.health,
             goldQuote = base.quote,
             macroConfluence = base.confluence,
+            macroBundle = base.macroBundle,
+            isMacroRefreshing = flags.macroRefreshing,
             syncProgress = progress,
             isSpotPollingActive = flags.polling && !marketClosed,
             isEcoWeekendPaused = marketClosed,
@@ -533,13 +542,26 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshMacroBundle(forceRefresh: Boolean = true) {
+        if (_isMacroRefreshing.value) return
+        viewModelScope.launch {
+            _isMacroRefreshing.value = true
+            try {
+                repository.refreshMacroBundle(forceRefresh = forceRefresh)
+            } finally {
+                _isMacroRefreshing.value = false
+            }
+        }
+    }
+
     private data class BaseMarketSnapshot(
         val synthesis: SessionSynthesis?,
         val articles: List<NewsArticle>,
         val events: List<EconomicEvent>,
         val health: List<SourceHealth>,
         val quote: GoldSpotQuote?,
-        val confluence: MacroConfluenceSnapshot?
+        val confluence: MacroConfluenceSnapshot?,
+        val macroBundle: com.example.model.MacroTerminalBundle
     )
 
     private data class StatusFlags(
@@ -547,6 +569,7 @@ class XauViewModel(application: Application) : AndroidViewModel(application) {
         val refreshTs: Long?,
         val polling: Boolean,
         val sniper: Boolean,
-        val calendarRefreshing: Boolean
+        val calendarRefreshing: Boolean,
+        val macroRefreshing: Boolean
     )
 }

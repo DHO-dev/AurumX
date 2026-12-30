@@ -638,7 +638,7 @@ fun DesktopSettingsView(
                                     OutlinedButton(onClick = onOpenDataDir) { Text("Ouvrir dossier données / logs") }
                                 }
                                 Text(
-                                    "XauCore Desktop v1.0.4 • Fuseau Madagascar (EAT / UTC+3) • Raccourcis : F5 / Ctrl+R, F11 (Plein écran), Ctrl+1..5",
+                                    "XauCore Desktop v1.0.6 • Fuseau Madagascar (EAT / UTC+3) • Raccourcis : F5 / Ctrl+R, F11 (Plein écran), Ctrl+1..6",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

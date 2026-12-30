@@ -49,8 +49,9 @@ import com.example.ui.theme.LocalMarketColors
 import java.util.Locale
 
 private enum class MarketSubTab(val label: String, val testTag: String) {
-    LEVELS("Niveaux & Chart", "market_tab_levels"),
-    MACRO("Macro & Ratios", "market_tab_macro")
+    LEVELS("Niveaux", "market_tab_levels"),
+    MACRO("Ratios", "market_tab_macro"),
+    TERMINAL("Macro Pro", "market_tab_terminal")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,6 +60,8 @@ fun MarketScreen(
     uiState: AurumUiState,
     isExpandedWidth: Boolean,
     onRefresh: () -> Unit,
+    onRefreshMacro: () -> Unit = {},
+    onOpenArticle: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -154,6 +157,16 @@ fun MarketScreen(
                         }
                     }
                 }
+                item(key = "market_expanded_macro_terminal") {
+                    com.example.ui.components.MacroTerminalFullSection(
+                        bundle = uiState.macroBundle,
+                        confluence = uiState.macroConfluence,
+                        articles = uiState.articles,
+                        isRefreshing = uiState.isMacroRefreshing,
+                        onRefreshMacro = onRefreshMacro,
+                        onOpenArticle = onOpenArticle
+                    )
+                }
             } else {
                 item {
                     Row(
@@ -164,7 +177,8 @@ fun MarketScreen(
                             val selected = selectedTab == tab
                             val icon = when (tab) {
                                 MarketSubTab.LEVELS -> Icons.Default.CandlestickChart
-                                MarketSubTab.MACRO -> Icons.Default.Public
+                                MarketSubTab.MACRO -> Icons.Default.ShowChart
+                                MarketSubTab.TERMINAL -> Icons.Default.Public
                             }
                             Surface(
                                 onClick = { selectedTab = tab },
@@ -236,6 +250,18 @@ fun MarketScreen(
                         }
                         item(key = "market_macro_legend") {
                             MacroLegendCard()
+                        }
+                    }
+                    MarketSubTab.TERMINAL -> {
+                        item(key = "market_macro_terminal_section") {
+                            com.example.ui.components.MacroTerminalFullSection(
+                                bundle = uiState.macroBundle,
+                                confluence = uiState.macroConfluence,
+                                articles = uiState.articles,
+                                isRefreshing = uiState.isMacroRefreshing,
+                                onRefreshMacro = onRefreshMacro,
+                                onOpenArticle = onOpenArticle
+                            )
                         }
                     }
                 }

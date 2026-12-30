@@ -192,6 +192,14 @@ fun DashboardScreen(
                 )
             }
 
+            item(key = "dash_macro_quick_pulse") {
+                com.example.ui.components.MacroQuickPulseStrip(
+                    bundle = uiState.macroBundle,
+                    confluence = uiState.macroConfluence,
+                    onOpenMacroTerminal = onOpenMarket
+                )
+            }
+
             if (isExpandedWidth) {
                 item {
                     Row(
@@ -209,7 +217,8 @@ fun DashboardScreen(
                                 isBusy = isRefreshing,
                                 onForceReanalyze = onForceReanalyze,
                                 isSpotPollingActive = uiState.isSpotPollingActive,
-                                isMarketClosed = uiState.isEcoWeekendPaused
+                                isMarketClosed = uiState.isEcoWeekendPaused,
+                                levels = uiState.macroConfluence?.keyLevels
                             )
                             ConfluenceMeterCard(confluenceScore = confluenceScore)
                             OpenMarketShortcutCard(onOpenMarket = onOpenMarket)
@@ -243,7 +252,8 @@ fun DashboardScreen(
                         isBusy = isRefreshing,
                         onForceReanalyze = onForceReanalyze,
                         isSpotPollingActive = uiState.isSpotPollingActive,
-                        isMarketClosed = uiState.isEcoWeekendPaused
+                        isMarketClosed = uiState.isEcoWeekendPaused,
+                        levels = uiState.macroConfluence?.keyLevels
                     )
                 }
 

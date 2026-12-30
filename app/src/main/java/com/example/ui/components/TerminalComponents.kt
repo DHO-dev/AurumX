@@ -29,6 +29,8 @@ import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -43,8 +45,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -52,9 +59,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,13 +73,17 @@ import com.example.model.DirectionalBias
 import com.example.model.EconomicEvent
 import com.example.model.EventImpact
 import com.example.model.GoldSpotQuote
+import com.example.model.KeyMarketLevels
 import com.example.model.MacroDriverStatus
 import com.example.model.NewsArticle
 import com.example.model.SessionSynthesis
 import com.example.model.SourceAvailability
 import com.example.model.SourceHealth
 import com.example.ui.theme.LocalMarketColors
+import com.example.ui.theme.MonoFontFamily
 import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.delay
 
 @Composable
 fun RiskDisclaimerBanner(modifier: Modifier = Modifier) {
@@ -353,9 +366,20 @@ fun GlobalBiasHeroCard(
     onForceReanalyze: () -> Unit,
     modifier: Modifier = Modifier,
     isSpotPollingActive: Boolean = false,
-    isMarketClosed: Boolean = false
+    isMarketClosed: Boolean = false,
+    levels: KeyMarketLevels? = null
 ) {
     val marketColors = LocalMarketColors.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var priceCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(priceCopied) {
+        if (priceCopied) {
+            delay(1600L)
+            priceCopied = false
+        }
+    }
 
     val heroAccentColor = when (synthesis?.globalBias) {
         DirectionalBias.HAUSSIER -> marketColors.bullish
@@ -407,9 +431,12 @@ fun GlobalBiasHeroCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -434,27 +461,91 @@ fun GlobalBiasHeroCard(
                             }
                         }
                         if (goldQuote != null) {
+                            val hasMove = abs(goldQuote.changePercent) > 0.001
                             val sign = if (goldQuote.changePercent >= 0) "+" else ""
-                            val quoteColor = if (goldQuote.changePercent >= 0) {
-                                marketColors.bullish
+                            val quoteColor = when {
+                                goldQuote.changePercent > 0.001 -> marketColors.bullish
+                                goldQuote.changePercent < -0.001 -> marketColors.bearish
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            val dollarDelta = if (hasMove) {
+                                val prevClose = goldQuote.price / (1.0 + goldQuote.changePercent / 100.0)
+                                goldQuote.price - prevClose
                             } else {
-                                marketColors.bearish
+                                0.0
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text(
-                                    text = String.format(Locale.US, "$%.2f", goldQuote.price),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "$sign${String.format(Locale.US, "%.2f%%", goldQuote.changePercent)} (${goldQuote.symbol})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = quoteColor
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            clipboard.setText(
+                                                AnnotatedString(String.format(Locale.US, "%.2f", goldQuote.price))
+                                            )
+                                            priceCopied = true
+                                        }
+                                        .padding(end = 6.dp)
+                                        .testTag("copy_spot_price_button")
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.US, "%,.2f $", goldQuote.price),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = if (priceCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                        contentDescription = if (priceCopied) "Prix copié" else "Copier le prix XAUUSD",
+                                        tint = if (priceCopied) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    if (priceCopied) {
+                                        Text(
+                                            text = "Copié !",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = marketColors.bullish
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                ) {
+                                    val deltaText = if (hasMove) {
+                                        String.format(
+                                            Locale.US,
+                                            "%s%.2f $ (%s%.2f%%)",
+                                            sign,
+                                            dollarDelta,
+                                            sign,
+                                            goldQuote.changePercent
+                                        )
+                                    } else {
+                                        String.format(Locale.US, "%s%.2f%%", sign, goldQuote.changePercent)
+                                    }
+                                    Text(
+                                        text = deltaText,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = MonoFontFamily,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = quoteColor
+                                    )
+                                }
                             }
+                            Text(
+                                text = "${goldQuote.sourceName} • vs clôture NY 17h • toucher le prix pour copier",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         } else {
                             Text(
                                 text = "Cotation XAUUSD Spot indisponible",
@@ -482,6 +573,47 @@ fun GlobalBiasHeroCard(
                         goldQuote = goldQuote,
                         isMarketClosed = isMarketClosed
                     )
+                    val low = levels?.todayLow
+                    val high = levels?.todayHigh
+                    if (low != null && high != null && high > low) {
+                        val pos = ((goldQuote.price - low) / (high - low)).toFloat().coerceIn(0f, 1f)
+                        val posPct = (pos * 100f).toInt()
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = String.format(Locale.US, "Bas jour %,.2f", low),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    color = marketColors.bearish
+                                )
+                                Text(
+                                    text = "Range : $posPct%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = String.format(Locale.US, "Haut jour %,.2f", high),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    color = marketColors.bullish
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { pos },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = marketColors.goldAccent,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        }
+                    }
                 }
 
                 if (synthesis == null) {
