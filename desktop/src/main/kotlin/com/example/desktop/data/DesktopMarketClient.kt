@@ -41,8 +41,16 @@ data class DesktopCalendarResult(
     val health: SourceHealth
 )
 
+data class DesktopQuoteMeta(
+    val refClose: Double? = null,
+    val refSessionDayKey: String = "",
+    val refLabelFr: String = "",
+    val hasRealChange: Boolean = false
+)
+
 data class DesktopQuoteResult(
     val quote: GoldSpotQuote?,
+    val meta: DesktopQuoteMeta = DesktopQuoteMeta(),
     val health: SourceHealth
 )
 
@@ -111,7 +119,7 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
         .addNetworkInterceptor(DesktopDataUsageTracker.networkInterceptor())
         .build()
 
-    private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36 XauCoreDesktop/1.0"
+    private val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     suspend fun fetchNewsSource(source: NewsSourceDefinition): DesktopFeedResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -192,9 +200,15 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
         }
     }
 
-    suspend fun fetchGoldReferenceQuote(): DesktopQuoteResult = withContext(Dispatchers.IO) {
+    suspend fun fetchGoldReferenceQuote(
+        cachedKeyLevels: KeyMarketLevels? = null,
+        cachedRefClose: Double? = null,
+        cachedRefSessionDayKey: String = ""
+    ): DesktopQuoteResult = withContext(Dispatchers.IO) {
         val source = NewsSourceCatalog.goldQuoteSource
         val now = System.currentTimeMillis()
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val currentSessionDay = forexSessionDayKey(now, nyTz).toString()
         try {
             val (swiss, tvSpot, gpSpot, yhSpot) = coroutineScope {
                 val s = async { runCatching { fetchSwissquoteBbo(source.feedUrl) }.getOrNull() }
@@ -204,71 +218,130 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
                 QuadQuote(s.await(), t.await(), g.await(), y.await())
             }
 
-            fun resolveChangePct(spot: Double): Double {
-                tvSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { return ((spot - it) / it) * 100.0 }
-                tvSpot?.changePct?.takeIf { !it.isNaN() }?.let { return it }
-                yhSpot?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { return ((spot - it) / it) * 100.0 }
-                yhSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { return ((spot - it) / it) * 100.0 }
-                gpSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { return ((spot - it) / it) * 100.0 }
-                return gpSpot?.changePct?.takeIf { !it.isNaN() } ?: 0.0
+            // Additional fallback sources only queried when primary reference closes are missing or flat (~0.00%)
+            val refPriceProbe = swiss?.mid ?: tvSpot?.price ?: gpSpot?.price ?: yhSpot?.price
+            fun isNonFlat(prev: Double?): Boolean = prev != null && !prev.isNaN() && prev > 0.0 &&
+                (refPriceProbe == null || kotlin.math.abs(refPriceProbe - prev) / prev > 0.00001)
+            val hasPrimaryClose = isNonFlat(tvSpot?.prevClose) || isNonFlat(yhSpot?.nySessionClose)
+            val gcSpot = if (!hasPrimaryClose) {
+                runCatching { fetchYahooChartQuote("GC=F", now) }.getOrNull()
+            } else null
+            val stooqOpen = if (!hasPrimaryClose && gcSpot == null && cachedKeyLevels?.previousDayClose == null) {
+                runCatching { fetchStooqSpotOpen() }.getOrNull()
+            } else null
+
+            fun resolveChange(spot: Double): ChangeCandidate {
+                val candidates = mutableListOf<ChangeCandidate>()
+
+                // 1. TradingView (OANDA / FX_IDC / FOREXCOM / TVC) aligned with 17:00 NY session close
+                tvSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { prev ->
+                    candidates.add(ChangeCandidate(((spot - prev) / prev) * 100.0, prev, "vs clôture NY (TV)"))
+                }
+                tvSpot?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    val derived = if (1.0 + pct / 100.0 > 0.0) spot / (1.0 + pct / 100.0) else null
+                    candidates.add(ChangeCandidate(pct, derived, "vs clôture NY (TV)"))
+                }
+
+                // 2. Yahoo XAUUSD=X exact 17:00 NY session rollover H1 bar close
+                yhSpot?.nySessionClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { nyClose ->
+                    candidates.add(ChangeCandidate(((spot - nyClose) / nyClose) * 100.0, nyClose, "vs clôture NY 17h"))
+                }
+                // 3. Yahoo XAUUSD=X metadata previousClose
+                yhSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { prev ->
+                    candidates.add(ChangeCandidate(((spot - prev) / prev) * 100.0, prev, "vs clôture préc. (Yahoo)"))
+                }
+                // 4. Cached/live real H1 previousDayClose (0 extra bytes!)
+                cachedKeyLevels?.previousDayClose?.takeIf { it > 0.0 }?.let { pdc ->
+                    candidates.add(ChangeCandidate(((spot - pdc) / pdc) * 100.0, pdc, "vs clôture H1 (PDC)"))
+                }
+                // 5. Same-session cached reference close (keeps 20s Swissquote polls rock-solid)
+                if (cachedRefClose != null && cachedRefClose > 0.0 && cachedRefSessionDayKey == currentSessionDay) {
+                    candidates.add(ChangeCandidate(((spot - cachedRefClose) / cachedRefClose) * 100.0, cachedRefClose, "vs clôture session"))
+                }
+                // 6. Gold Futures GC=F % change / implied ref close
+                gcSpot?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    val impliedPrev = if (1.0 + pct / 100.0 > 0.0) spot / (1.0 + pct / 100.0) else null
+                    candidates.add(ChangeCandidate(pct, impliedPrev, "vs futures GC=F"))
+                }
+                // 7. GoldPrice.org xauClose / pcXau
+                gpSpot?.prevClose?.takeIf { !it.isNaN() && it > 0.0 }?.let { prev ->
+                    candidates.add(ChangeCandidate(((spot - prev) / prev) * 100.0, prev, "vs clôture GoldPrice"))
+                }
+                gpSpot?.changePct?.takeIf { !it.isNaN() }?.let { pct ->
+                    val impliedPrev = if (1.0 + pct / 100.0 > 0.0) spot / (1.0 + pct / 100.0) else null
+                    candidates.add(ChangeCandidate(pct, impliedPrev, "vs GoldPrice.org"))
+                }
+                // 8. Stooq daily open
+                stooqOpen?.takeIf { it > 0.0 }?.let { open ->
+                    candidates.add(ChangeCandidate(((spot - open) / open) * 100.0, open, "vs open jour (Stooq)"))
+                }
+                // 9. Real intraday todayOpen (0 extra bytes!)
+                cachedKeyLevels?.todayOpen?.takeIf { it > 0.0 }?.let { open ->
+                    candidates.add(ChangeCandidate(((spot - open) / open) * 100.0, open, "vs open session"))
+                }
+
+                // Prefer the first genuinely valid candidate that isn't a stale 0.00% artifact
+                // (if ALL candidates are ~0.00%, we still return the highest-priority real one).
+                val nonZero = candidates.firstOrNull { kotlin.math.abs(it.pct) > 0.001 }
+                if (nonZero != null) return nonZero
+                return candidates.firstOrNull() ?: ChangeCandidate(Double.NaN, null, "")
             }
 
-            val quote = when {
-                swiss != null -> GoldSpotQuote(
+            fun buildQuote(
+                price: Double,
+                sourceName: String,
+                bid: Double? = null,
+                ask: Double? = null
+            ): Pair<GoldSpotQuote, DesktopQuoteMeta> {
+                val cand = resolveChange(price)
+                val hasReal = !cand.pct.isNaN()
+                val quote = GoldSpotQuote(
                     symbol = "XAUUSD Spot",
-                    price = swiss.mid,
-                    changePercent = resolveChangePct(swiss.mid),
+                    price = price,
+                    changePercent = if (hasReal) cand.pct else 0.0,
                     updatedAtEpochMs = now,
-                    sourceName = "Swissquote Spot XAU/USD",
-                    bid = swiss.bid,
-                    ask = swiss.ask
+                    sourceName = sourceName,
+                    bid = bid,
+                    ask = ask
                 )
-                tvSpot != null -> GoldSpotQuote(
-                    symbol = "XAUUSD Spot",
-                    price = tvSpot.price,
-                    changePercent = tvSpot.changePct,
-                    updatedAtEpochMs = now,
-                    sourceName = tvSpot.symbol
+                val meta = DesktopQuoteMeta(
+                    refClose = cand.refClose,
+                    refSessionDayKey = currentSessionDay,
+                    refLabelFr = cand.label,
+                    hasRealChange = hasReal
                 )
-                gpSpot != null -> GoldSpotQuote(
-                    symbol = "XAUUSD Spot",
-                    price = gpSpot.price,
-                    changePercent = resolveChangePct(gpSpot.price),
-                    updatedAtEpochMs = now,
-                    sourceName = "GoldPrice.org Spot"
-                )
-                yhSpot != null -> GoldSpotQuote(
-                    symbol = "XAUUSD Spot",
-                    price = yhSpot.price,
-                    changePercent = resolveChangePct(yhSpot.price),
-                    updatedAtEpochMs = now,
-                    sourceName = "Yahoo Spot XAUUSD=X"
-                )
+                return quote to meta
+            }
+
+            val resultPair = when {
+                swiss != null -> buildQuote(swiss.mid, "Swissquote Spot XAU/USD", swiss.bid, swiss.ask)
+                tvSpot != null -> buildQuote(tvSpot.price, tvSpot.symbol)
+                gpSpot != null -> buildQuote(gpSpot.price, "GoldPrice.org Spot")
+                yhSpot != null -> buildQuote(yhSpot.price, "Yahoo Spot XAUUSD=X")
                 else -> runCatching { fetchGoldApiSpot() }.getOrNull()?.let { p ->
-                    GoldSpotQuote(
-                        symbol = "XAUUSD Spot",
-                        price = p,
-                        changePercent = resolveChangePct(p),
-                        updatedAtEpochMs = now,
-                        sourceName = "Gold-API Spot"
-                    )
+                    buildQuote(p, "Gold-API Spot")
                 }
             }
 
-            if (quote == null) {
+            if (resultPair == null) {
                 DesktopQuoteResult(
                     quote = null,
+                    meta = DesktopQuoteMeta(),
                     health = SourceHealth(source.id, source.name, source.domain, source.category, SourceAvailability.UNAVAILABLE, 0, now, "Cotation Spot indisponible")
                 )
             } else {
+                val (quote, meta) = resultPair
+                val note = if (meta.hasRealChange && meta.refLabelFr.isNotBlank()) "Δ ${meta.refLabelFr}" else null
                 DesktopQuoteResult(
                     quote = quote,
-                    health = SourceHealth(source.id, source.name, source.domain, source.category, SourceAvailability.ONLINE, 1, now)
+                    meta = meta,
+                    health = SourceHealth(source.id, source.name, source.domain, source.category, SourceAvailability.ONLINE, 1, now, note)
                 )
             }
         } catch (e: Exception) {
             DesktopQuoteResult(
                 quote = null,
+                meta = DesktopQuoteMeta(),
                 health = SourceHealth(source.id, source.name, source.domain, source.category, SourceAvailability.UNAVAILABLE, 0, now, e.message ?: "Erreur réseau")
             )
         }
@@ -393,42 +466,67 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
     }
 
     private fun fetchTradingViewXauSpot(): TvSpot? {
-        val tickers = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "FOREXCOM:XAUUSD")
+        val tickers = listOf("OANDA:XAUUSD", "FX_IDC:XAUUSD", "FOREXCOM:XAUUSD", "CAPITALCOM:GOLD", "TVC:GOLD")
         val payload = JSONObject()
             .put("symbols", JSONObject().put("tickers", JSONArray(tickers)).put("query", JSONObject().put("types", JSONArray())))
-            .put("columns", JSONArray(listOf("name", "close", "change")))
+            .put("columns", JSONArray(listOf("name", "close", "change", "change_abs", "open")))
             .toString()
-        val req = Request.Builder()
-            .url("https://scanner.tradingview.com/forex/scan")
-            .header("User-Agent", desktopUa)
-            .header("Origin", "https://www.tradingview.com")
-            .header("Referer", "https://www.tradingview.com/")
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val data = JSONObject(res.body?.string().orEmpty()).optJSONArray("data") ?: return null
-            val map = mutableMapOf<String, TvSpot>()
-            for (i in 0 until data.length()) {
-                val e = data.optJSONObject(i) ?: continue
-                val s = e.optString("s")
-                val d = e.optJSONArray("d") ?: continue
-                val close = d.optDouble(1, Double.NaN)
-                val change = d.optDouble(2, Double.NaN)
-                if (!close.isNaN() && close > 0.0 && !change.isNaN()) {
-                    val prev = if (1.0 + change / 100.0 > 0.0) close / (1.0 + change / 100.0) else Double.NaN
-                    map[s] = TvSpot(s, close, prev, change)
+        val map = mutableMapOf<String, TvSpot>()
+        for (url in listOf(
+            "https://scanner.tradingview.com/cfd/scan",
+            "https://scanner.tradingview.com/forex/scan",
+            "https://scanner.tradingview.com/global/scan"
+        )) {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", desktopUa)
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.tradingview.com")
+                .header("Referer", "https://www.tradingview.com/")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            runCatching {
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val data = JSONObject(res.body?.string().orEmpty()).optJSONArray("data") ?: return@use
+                    for (i in 0 until data.length()) {
+                        val e = data.optJSONObject(i) ?: continue
+                        val s = e.optString("s")
+                        val d = e.optJSONArray("d") ?: continue
+                        val close = d.optDouble(1, Double.NaN)
+                        if (close.isNaN() || close <= 0.0) continue
+                        val change = d.optDouble(2, Double.NaN)
+                        val changeAbs = d.optDouble(3, Double.NaN)
+                        val open = d.optDouble(4, Double.NaN)
+                        val prev = when {
+                            !changeAbs.isNaN() && (close - changeAbs) > 0.0 -> close - changeAbs
+                            !change.isNaN() && (1.0 + change / 100.0) > 0.0 -> close / (1.0 + change / 100.0)
+                            !open.isNaN() && open > 0.0 -> open
+                            else -> Double.NaN
+                        }
+                        val resolvedPct = when {
+                            !change.isNaN() -> change
+                            !prev.isNaN() && prev > 0.0 -> ((close - prev) / prev) * 100.0
+                            else -> Double.NaN
+                        }
+                        if (!resolvedPct.isNaN() || !prev.isNaN()) {
+                            map[s] = TvSpot(s, close, prev, resolvedPct)
+                        }
+                    }
                 }
             }
-            return tickers.firstNotNullOfOrNull { map[it] } ?: map.values.firstOrNull()
+            if (map.containsKey("OANDA:XAUUSD") || map.containsKey("FX_IDC:XAUUSD")) break
         }
+        return tickers.firstNotNullOfOrNull { map[it] } ?: map.values.firstOrNull()
     }
 
     private fun fetchGoldPriceOrgSpot(): GpSpot? {
         val req = Request.Builder()
             .url("https://data-asg.goldprice.org/dbXRates/USD")
             .header("User-Agent", desktopUa)
+            .header("Accept", "application/json, text/plain, */*")
             .header("Referer", "https://goldprice.org/")
+            .header("Origin", "https://goldprice.org")
             .build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
@@ -437,14 +535,29 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
             if (price.isNaN() || price <= 0.0) return null
             val prev = item.optDouble("xauClose", Double.NaN)
             val pct = item.optDouble("pcXau", Double.NaN).let {
-                if (!it.isNaN()) it else if (!prev.isNaN() && prev > 0.0) ((price - prev) / prev) * 100.0 else 0.0
+                if (!it.isNaN()) it else if (!prev.isNaN() && prev > 0.0) ((price - prev) / prev) * 100.0 else Double.NaN
             }
             return GpSpot(price, prev, pct)
         }
     }
 
+    private fun fetchStooqSpotOpen(): Double? {
+        val req = Request.Builder()
+            .url("https://stooq.com/q/l/?s=xauusd&f=sd2t2ohlcv&h&e=csv")
+            .header("User-Agent", desktopUa)
+            .header("Accept", "text/csv,text/plain,*/*")
+            .build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return null
+            val lines = res.body?.string().orEmpty().lines().filter { it.isNotBlank() }
+            if (lines.size < 2) return null
+            val open = lines[1].split(",").getOrNull(3)?.trim()?.toDoubleOrNull() ?: return null
+            return open.takeIf { it > 0.0 }
+        }
+    }
+
     private fun fetchGoldApiSpot(): Double? {
-        val req = Request.Builder().url("https://api.gold-api.com/price/XAU").header("User-Agent", desktopUa).build()
+        val req = Request.Builder().url("https://api.gold-api.com/price/XAU").header("User-Agent", desktopUa).header("Accept", "application/json").build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
             return JSONObject(res.body?.string().orEmpty()).optDouble("price", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
@@ -461,7 +574,7 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
         )
         val payload = JSONObject()
             .put("symbols", JSONObject().put("tickers", JSONArray(tickers)).put("query", JSONObject().put("types", JSONArray())))
-            .put("columns", JSONArray(listOf("name", "close", "change")))
+            .put("columns", JSONArray(listOf("name", "close", "change", "change_abs")))
             .toString()
         val result = mutableMapOf<String, TvTicker>()
         for (url in listOf(
@@ -472,6 +585,7 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", desktopUa)
+                .header("Accept", "application/json")
                 .header("Origin", "https://www.tradingview.com")
                 .header("Referer", "https://www.tradingview.com/")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -485,13 +599,22 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
                         val s = e.optString("s")
                         val d = e.optJSONArray("d") ?: continue
                         val close = d.optDouble(1, Double.NaN)
+                        if (close.isNaN() || close <= 0.0) continue
                         val change = d.optDouble(2, Double.NaN)
-                        if (!close.isNaN() && close > 0.0 && !change.isNaN()) {
-                            result[s] = TvTicker(s, close, change)
+                        val changeAbs = d.optDouble(3, Double.NaN)
+                        val pct = when {
+                            !change.isNaN() -> change
+                            !changeAbs.isNaN() && (close - changeAbs) > 0.0 -> (changeAbs / (close - changeAbs)) * 100.0
+                            else -> continue
                         }
+                        result[s] = TvTicker(s, close, pct)
                     }
                 }
             }
+            val hasCore = result.containsKey("TVC:DXY") && result.containsKey("TVC:US10Y") &&
+                (result.containsKey("OANDA:XAGUSD") || result.containsKey("TVC:SILVER")) &&
+                (result.containsKey("TVC:VIX") || result.containsKey("CBOE:VIX"))
+            if (hasCore) break
         }
         return result
     }
@@ -500,22 +623,44 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
         val req = Request.Builder()
             .url("https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=15m&range=1d")
             .header("User-Agent", desktopUa)
+            .header("Accept", "application/json")
             .build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
             val meta = JSONObject(res.body?.string().orEmpty()).optJSONObject("chart")?.optJSONArray("result")?.optJSONObject(0)?.optJSONObject("meta") ?: return null
             val price = meta.optDouble("regularMarketPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
-            val prev = meta.optDouble("previousClose", Double.NaN).let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
+            val prev = meta.optDouble("regularMarketPreviousClose", Double.NaN)
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("previousClose", Double.NaN) else it }
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
             val pct = if (!prev.isNaN() && prev > 0.0) ((price - prev) / prev) * 100.0 else 0.0
             return MacroQuote(display, label, price, pct, suffix, nowMs, "Yahoo $symbol")
         }
+    }
+
+    private fun computeLastForexSessionCloseMs(nowMs: Long): Long {
+        val nyTz = TimeZone.getTimeZone("America/New_York")
+        val cal = Calendar.getInstance(nyTz).apply { timeInMillis = nowMs }
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val daysBack = when {
+            dow == Calendar.SUNDAY -> 2      // Friday 17:00 NY
+            dow == Calendar.MONDAY && hour < 17 -> 3 // Friday 17:00 NY
+            dow == Calendar.SATURDAY -> 1    // Friday 17:00 NY
+            dow == Calendar.FRIDAY && hour >= 17 -> 0 // Friday 17:00 NY (just closed)
+            hour >= 17 -> 0
+            else -> 1
+        }
+        cal.add(Calendar.DAY_OF_YEAR, -daysBack)
+        cal.set(Calendar.HOUR_OF_DAY, 17); cal.set(Calendar.MINUTE, 0); cal.set(Calendar.SECOND, 0); cal.set(Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
     }
 
     private fun fetchYahooChartQuote(symbol: String, nowMs: Long): YhSpot? {
         val req = Request.Builder()
             .url("https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1h&range=5d")
             .header("User-Agent", desktopUa)
+            .header("Accept", "application/json")
             .build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
@@ -523,19 +668,27 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
             val meta = result.optJSONObject("meta") ?: return null
             val price = meta.optDouble("regularMarketPrice", Double.NaN)
             if (price.isNaN() || price <= 0.0) return null
-            val prev = meta.optDouble("previousClose", Double.NaN).let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
+            val prev = meta.optDouble("regularMarketPreviousClose", Double.NaN)
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("previousClose", Double.NaN) else it }
+                .let { if (it.isNaN() || it <= 0.0) meta.optDouble("chartPreviousClose", Double.NaN) else it }
             val timestamps = result.optJSONArray("timestamp")
             val closes = result.optJSONObject("indicators")?.optJSONArray("quote")?.optJSONObject(0)?.optJSONArray("close")
             var nyClose = Double.NaN
             if (timestamps != null && closes != null) {
-                val (currentStart, _, _) = computeSessionBounds(nowMs)
+                val targetCloseMs = computeLastForexSessionCloseMs(nowMs)
                 for (i in 0 until minOf(timestamps.length(), closes.length())) {
                     val ms = timestamps.optLong(i, 0L) * 1000L
                     val c = closes.optDouble(i, Double.NaN)
-                    if (ms in (currentStart - 8 * 3_600_000L) until currentStart && !c.isNaN() && c > 0.0) nyClose = c
+                    if (ms in (targetCloseMs - 8 * 3_600_000L)..(targetCloseMs - 1L) && !c.isNaN() && c > 0.0) nyClose = c
                 }
             }
-            return YhSpot(price, prev, nyClose)
+            val ref = when {
+                !nyClose.isNaN() && nyClose > 0.0 -> nyClose
+                !prev.isNaN() && prev > 0.0 -> prev
+                else -> Double.NaN
+            }
+            val pct = if (!ref.isNaN() && ref > 0.0) ((price - ref) / ref) * 100.0 else Double.NaN
+            return YhSpot(price, prev, nyClose, pct)
         }
     }
 
@@ -543,6 +696,7 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
         val req = Request.Builder()
             .url("https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1h&range=7d")
             .header("User-Agent", desktopUa)
+            .header("Accept", "application/json")
             .build()
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) return null
@@ -876,7 +1030,8 @@ class DesktopMarketClient(private val storage: DesktopStorage) {
     private data class SwissBbo(val bid: Double, val ask: Double, val mid: Double)
     private data class TvSpot(val symbol: String, val price: Double, val prevClose: Double, val changePct: Double)
     private data class GpSpot(val price: Double, val prevClose: Double, val changePct: Double)
-    private data class YhSpot(val price: Double, val prevClose: Double, val nySessionClose: Double)
+    private data class YhSpot(val price: Double, val prevClose: Double, val nySessionClose: Double, val changePct: Double)
     private data class TvTicker(val symbol: String, val price: Double, val changePct: Double)
     private data class QuadQuote(val swiss: SwissBbo?, val tv: TvSpot?, val gp: GpSpot?, val yh: YhSpot?)
+    private data class ChangeCandidate(val pct: Double, val refClose: Double?, val label: String)
 }

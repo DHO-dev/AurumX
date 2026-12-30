@@ -69,7 +69,18 @@ class DesktopGeminiAnalyzer {
         "gemini-flash-latest"
     )
 
+    @Volatile
+    private var cachedModelsKey: String = ""
+    @Volatile
+    private var cachedModelsAtMs: Long = 0L
+    @Volatile
+    private var cachedModelsList: List<String> = emptyList()
+
     private fun discoverModels(apiKey: String): List<String> {
+        val now = System.currentTimeMillis()
+        if (apiKey == cachedModelsKey && cachedModelsList.isNotEmpty() && now - cachedModelsAtMs < 30 * 60_000L) {
+            return cachedModelsList
+        }
         return runCatching {
             val req = Request.Builder()
                 .url("$baseUrl?pageSize=60")
@@ -104,7 +115,11 @@ class DesktopGeminiAnalyzer {
                         "pro" in l -> 50
                         else -> 80
                     }
-                }.ifEmpty { fallbackModels }.take(5)
+                }.ifEmpty { fallbackModels }.take(5).also {
+                    cachedModelsKey = apiKey
+                    cachedModelsAtMs = now
+                    cachedModelsList = it
+                }
             }
         }.getOrDefault(fallbackModels)
     }
@@ -158,6 +173,11 @@ class DesktopGeminiAnalyzer {
                         var txt = sb.toString().trim()
                         if (txt.startsWith("```")) {
                             txt = txt.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                        }
+                        val firstBrace = txt.indexOf('{')
+                        val lastBrace = txt.lastIndexOf('}')
+                        if (firstBrace >= 0 && lastBrace > firstBrace) {
+                            txt = txt.substring(firstBrace, lastBrace + 1)
                         }
                         return@withContext txt
                     }
@@ -233,7 +253,8 @@ class DesktopGeminiAnalyzer {
         upcomingEvents: List<EconomicEvent>,
         goldQuote: GoldSpotQuote?,
         confluence: MacroConfluenceSnapshot?,
-        apiKey: String
+        apiKey: String,
+        hasRealChange: Boolean = true
     ): SessionSynthesis {
         val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
             timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
@@ -241,7 +262,10 @@ class DesktopGeminiAnalyzer {
         val top = articles.filter { it.isAnalyzed }.sortedByDescending { it.impactScore }.take(10)
         val prompt = buildString {
             appendLine("Synthèse XAUUSD (heure Madagascar EAT : ${timeFmt.format(Date())}).")
-            goldQuote?.let { appendLine("XAUUSD: ${String.format(Locale.US, "%.2f", it.price)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
+            goldQuote?.let {
+                val pctTag = if (hasRealChange) " (${String.format(Locale.US, "%+.2f%%", it.changePercent)})" else ""
+                appendLine("XAUUSD: ${String.format(Locale.US, "%.2f", it.price)}$pctTag")
+            }
             confluence?.dxy?.let { appendLine("DXY: ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
             confluence?.us10y?.let { appendLine("US10Y: ${String.format(Locale.US, "%.2f%%", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
             appendLine("News :")
@@ -320,7 +344,8 @@ class DesktopGeminiAnalyzer {
         event: EconomicEvent,
         goldQuote: GoldSpotQuote?,
         confluence: MacroConfluenceSnapshot?,
-        apiKey: String
+        apiKey: String,
+        hasRealChange: Boolean = true
     ): DesktopEventAnalysis {
         val timeFmt = SimpleDateFormat("dd/MM HH:mm 'EAT'", Locale.FRANCE).apply {
             timeZone = TimeZone.getTimeZone("Indian/Antananarivo")
@@ -332,7 +357,10 @@ class DesktopGeminiAnalyzer {
             appendLine("Actuel : ${event.actual.ifBlank { "Non publié" }} | Prév : ${event.forecast.ifBlank { "N/D" }} | Préc : ${event.previous.ifBlank { "N/D" }}")
             if (event.revisedPrevious.isNotBlank()) appendLine("Révisé : ${event.revisedPrevious}")
             if (event.description.isNotBlank()) appendLine("Contexte : ${event.description.take(280)}")
-            goldQuote?.let { appendLine("Spot actuel : ${String.format(Locale.US, "%.2f", it.price)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
+            goldQuote?.let {
+                val pctTag = if (hasRealChange) " (${String.format(Locale.US, "%+.2f%%", it.changePercent)})" else ""
+                appendLine("Spot actuel : ${String.format(Locale.US, "%.2f", it.price)}$pctTag")
+            }
             confluence?.dxy?.let { appendLine("DXY : ${String.format(Locale.US, "%.2f", it.value)} (${String.format(Locale.US, "%+.2f%%", it.changePercent)})") }
             appendLine("Donne un biais XAUUSD court et deux scénarios concrets (au-dessus / sous la prévision, ou interprétation du chiffre publié).")
         }

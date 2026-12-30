@@ -30,7 +30,10 @@ data class DesktopSettings(
     val soundEnabled: Boolean = true,
     val ecoMode4G: Boolean = false,
     val minimizeToTray: Boolean = false,
-    val sessionBriefingsEnabled: Boolean = true
+    val sessionBriefingsEnabled: Boolean = true,
+    val windowWidthDp: Int = 1260,
+    val windowHeightDp: Int = 800,
+    val windowMaximized: Boolean = false
 ) {
     val effectiveSpotSeconds: Int
         get() = if (ecoMode4G) {
@@ -92,7 +95,10 @@ class DesktopStorage {
             soundEnabled = props.getProperty("soundEnabled", "true").toBooleanStrictOrNull() ?: true,
             ecoMode4G = props.getProperty("ecoMode4G", "false").toBooleanStrictOrNull() ?: false,
             minimizeToTray = props.getProperty("minimizeToTray", "false").toBooleanStrictOrNull() ?: false,
-            sessionBriefingsEnabled = props.getProperty("sessionBriefingsEnabled", "true").toBooleanStrictOrNull() ?: true
+            sessionBriefingsEnabled = props.getProperty("sessionBriefingsEnabled", "true").toBooleanStrictOrNull() ?: true,
+            windowWidthDp = props.getProperty("windowWidthDp", "1260").toIntOrNull()?.coerceIn(880, 3840) ?: 1260,
+            windowHeightDp = props.getProperty("windowHeightDp", "800").toIntOrNull()?.coerceIn(620, 2160) ?: 800,
+            windowMaximized = props.getProperty("windowMaximized", "false").toBooleanStrictOrNull() ?: false
         )
     }
 
@@ -120,6 +126,9 @@ class DesktopStorage {
             setProperty("ecoMode4G", next.ecoMode4G.toString())
             setProperty("minimizeToTray", next.minimizeToTray.toString())
             setProperty("sessionBriefingsEnabled", next.sessionBriefingsEnabled.toString())
+            setProperty("windowWidthDp", next.windowWidthDp.toString())
+            setProperty("windowHeightDp", next.windowHeightDp.toString())
+            setProperty("windowMaximized", next.windowMaximized.toString())
         }
         runCatching {
             settingsFile.outputStream().use { props.store(it, "XauCore Desktop Settings") }

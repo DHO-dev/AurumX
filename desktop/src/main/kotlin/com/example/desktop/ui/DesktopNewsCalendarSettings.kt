@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,21 +53,37 @@ import com.example.model.EventImpact
 import com.example.model.GoldMarketHours
 import com.example.model.MacroSurpriseEvaluator
 import com.example.model.NewsSourceCatalog
+import com.example.model.ScalpingHorizon
 import com.example.model.SourceAvailability
+import com.example.model.TradingSessionHelper
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+private enum class CalendarWindow(val label: String) {
+    ALL("Semaine"),
+    TODAY("Aujourd'hui"),
+    TOMORROW("Demain")
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DesktopNewsView(state: DesktopUiState) {
+fun DesktopNewsView(
+    state: DesktopUiState,
+    onAnalyzePendingNews: () -> Unit
+) {
     val mc = LocalMarketColors.current
     var biasFilter by remember { mutableStateOf<DirectionalBias?>(null) }
+    var horizonFilter by remember { mutableStateOf<ScalpingHorizon?>(null) }
     var onlyHigh by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
 
-    val filtered = remember(state.articles, biasFilter, onlyHigh, query) {
+    val analyzedCount = remember(state.articles) { state.articles.count { it.isAnalyzed } }
+    val pendingCount = state.articles.size - analyzedCount
+
+    val filtered = remember(state.articles, biasFilter, horizonFilter, onlyHigh, query) {
         state.articles.filter { art ->
             (biasFilter == null || art.bias == biasFilter) &&
+                (horizonFilter == null || art.horizon == horizonFilter) &&
                 (!onlyHigh || art.impactScore >= 7) &&
                 (query.isBlank() || art.title.contains(query, true) || art.summaryFr.contains(query, true) || art.sourceName.contains(query, true))
         }
@@ -77,6 +94,22 @@ fun DesktopNewsView(state: DesktopUiState) {
         val rows = remember(filtered, twoCols) { if (twoCols) filtered.chunked(2) else filtered.map { listOf(it) } }
 
         Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("FLUX D'ACTUALITÉS XAUUSD", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = mc.goldAccent)
+                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Text("$analyzedCount/${state.articles.size} analysées IA", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                }
+                Button(
+                    onClick = onAnalyzePendingNews,
+                    enabled = !state.isRefreshing && state.settings.geminiApiKey.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = mc.goldAccent, contentColor = MaterialTheme.colorScheme.onPrimary)
+                ) {
+                    Text(if (pendingCount > 0) "Analyser IA ($pendingCount)" else "Réanalyser synthèse")
+                }
+            }
+
             FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -86,13 +119,20 @@ fun DesktopNewsView(state: DesktopUiState) {
                     value = query,
                     onValueChange = { query = it },
                     placeholder = { Text("Rechercher (Fed, CPI, DXY, Or...)") },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            TextButton(onClick = { query = "" }) { Text("×") }
+                        }
+                    },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(if (twoCols) 0.42f else 1f)
+                    modifier = Modifier.fillMaxWidth(if (twoCols) 0.36f else 1f)
                 )
-                FilterChip(selected = biasFilter == null && !onlyHigh, onClick = { biasFilter = null; onlyHigh = false }, label = { Text("Tous (${state.articles.size})") })
+                FilterChip(selected = biasFilter == null && horizonFilter == null && !onlyHigh, onClick = { biasFilter = null; horizonFilter = null; onlyHigh = false }, label = { Text("Tous (${state.articles.size})") })
                 FilterChip(selected = biasFilter == DirectionalBias.HAUSSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.HAUSSIER) null else DirectionalBias.HAUSSIER }, label = { Text("Haussier") })
                 FilterChip(selected = biasFilter == DirectionalBias.BAISSIER, onClick = { biasFilter = if (biasFilter == DirectionalBias.BAISSIER) null else DirectionalBias.BAISSIER }, label = { Text("Baissier") })
+                FilterChip(selected = biasFilter == DirectionalBias.NEUTRE, onClick = { biasFilter = if (biasFilter == DirectionalBias.NEUTRE) null else DirectionalBias.NEUTRE }, label = { Text("Neutre") })
                 FilterChip(selected = onlyHigh, onClick = { onlyHigh = !onlyHigh }, label = { Text("Impact ≥ 7") })
+                FilterChip(selected = horizonFilter == ScalpingHorizon.TRES_COURT_TERME, onClick = { horizonFilter = if (horizonFilter == ScalpingHorizon.TRES_COURT_TERME) null else ScalpingHorizon.TRES_COURT_TERME }, label = { Text("Scalp") })
             }
 
             if (filtered.isEmpty()) {
@@ -121,7 +161,10 @@ fun DesktopNewsView(state: DesktopUiState) {
                                         if (art.economicReasonFr.isNotBlank()) {
                                             Text(art.economicReasonFr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
-                                        if (art.isAnalyzed && (art.macroFactors.isNotEmpty())) {
+                                        art.analysisError?.let { err ->
+                                            Text("IA : $err", style = MaterialTheme.typography.labelSmall, color = mc.bearish)
+                                        }
+                                        if (art.isAnalyzed && art.macroFactors.isNotEmpty()) {
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -162,6 +205,7 @@ fun DesktopCalendarView(
     var onlyHigh by remember { mutableStateOf(false) }
     var onlyUsd by remember { mutableStateOf(false) }
     var onlyPublished by remember { mutableStateOf(false) }
+    var dateWindow by remember { mutableStateOf(CalendarWindow.ALL) }
     var expandedEventId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -171,9 +215,27 @@ fun DesktopCalendarView(
         }
     }
 
-    val events = remember(state.calendarEvents, onlyHigh, onlyUsd, onlyPublished) {
+    val todayKey = remember(nowMs / 60_000L) { DesktopTimeFmt.dayKey(nowMs) }
+    val tomorrowKey = remember(nowMs / 60_000L) { DesktopTimeFmt.dayKey(nowMs + 86_400_000L) }
+
+    val nextMajorEvent = remember(state.calendarEvents, nowMs / 60_000L) {
+        state.calendarEvents.filter {
+            it.impact == EventImpact.HIGH &&
+                DesktopXauFilters.isEventImpactful(it.country, it.title, it.impact) &&
+                it.scheduledAtEpochMs >= nowMs - 2 * 60_000L
+        }.minByOrNull { it.scheduledAtEpochMs }
+    }
+
+    val events = remember(state.calendarEvents, onlyHigh, onlyUsd, onlyPublished, dateWindow, todayKey, tomorrowKey) {
         state.calendarEvents.filter { ev ->
-            DesktopXauFilters.isEventImpactful(ev.country, ev.title, ev.impact) &&
+            val evKey = DesktopTimeFmt.dayKey(ev.scheduledAtEpochMs)
+            val dateOk = when (dateWindow) {
+                CalendarWindow.ALL -> true
+                CalendarWindow.TODAY -> evKey == todayKey
+                CalendarWindow.TOMORROW -> evKey == tomorrowKey
+            }
+            dateOk &&
+                DesktopXauFilters.isEventImpactful(ev.country, ev.title, ev.impact) &&
                 (!onlyHigh || ev.impact == EventImpact.HIGH) &&
                 (!onlyUsd || ev.country == "USD") &&
                 (!onlyPublished || ev.actual.isNotBlank())
@@ -183,13 +245,64 @@ fun DesktopCalendarView(
     val holidays = remember { GoldMarketHours.upcomingHolidays(limit = 6) }
 
     Column(Modifier.fillMaxSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Next Major Event Hero Countdown
+        nextMajorEvent?.let { ev ->
+            val delta = ev.scheduledAtEpochMs - nowMs
+            val isAnalyzing = ev.id in state.analyzingEventIds
+            val accent = if (delta <= 15 * 60_000L) mc.bearish else mc.goldAccent
+            DesktopCard(
+                borderColor = accent.copy(alpha = 0.55f),
+                containerColor = if (delta <= 15 * 60_000L) mc.bearishContainer else mc.goldContainer
+            ) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "PROCHAIN CATALYSEUR FORT • ${ev.country} • ${DesktopTimeFmt.dateTime(ev.scheduledAtEpochMs)} EAT",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = accent
+                        )
+                        Text(ev.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                        Text(
+                            text = "Prév : ${ev.forecast.ifBlank { "N/D" }}  |  Préc : ${ev.previous.ifBlank { "N/D" }}" +
+                                (if (ev.actual.isNotBlank()) "  |  Actuel : ${ev.actual}" else ""),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (delta > 0) TradingSessionHelper.formatCountdownWithSeconds(delta) else "EN COURS",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                            color = accent
+                        )
+                        Button(
+                            onClick = {
+                                expandedEventId = ev.id
+                                onAnalyzeEvent(ev.id)
+                            },
+                            enabled = !isAnalyzing && state.settings.geminiApiKey.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = mc.goldAccent, contentColor = MaterialTheme.colorScheme.onPrimary)
+                        ) {
+                            Text(if (isAnalyzing) "..." else "Scénario IA")
+                        }
+                    }
+                }
+            }
+        }
+
         FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(selected = !onlyHigh && !onlyUsd && !onlyPublished, onClick = { onlyHigh = false; onlyUsd = false; onlyPublished = false }, label = { Text("Tous (${events.size})") })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                CalendarWindow.entries.forEach { win ->
+                    FilterChip(selected = dateWindow == win, onClick = { dateWindow = win }, label = { Text(win.label) })
+                }
                 FilterChip(selected = onlyHigh, onClick = { onlyHigh = !onlyHigh }, label = { Text("Fort impact") })
                 FilterChip(selected = onlyUsd, onClick = { onlyUsd = !onlyUsd }, label = { Text("USD / Fed") })
                 FilterChip(selected = onlyPublished, onClick = { onlyPublished = !onlyPublished }, label = { Text("Publiés") })
@@ -199,7 +312,15 @@ fun DesktopCalendarView(
                     Text("SNIPER LIVE ACTIF", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = mc.bearish)
                 }
                 Text("${DesktopTimeFmt.clockHms(nowMs)} EAT", style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = mc.goldAccent)
-                OutlinedButton(onClick = onRefreshCalendar) { Text("Actualiser") }
+                OutlinedButton(
+                    onClick = onRefreshCalendar,
+                    enabled = !state.isCalendarRefreshing
+                ) {
+                    if (state.isCalendarRefreshing) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.padding(end = 6.dp).size(14.dp), color = mc.goldAccent)
+                    }
+                    Text(if (state.isCalendarRefreshing) "Actualisation..." else "Actualiser")
+                }
             }
         }
 
@@ -225,9 +346,10 @@ fun DesktopCalendarView(
                             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                                 Text("HEURE", Modifier.weight(0.7f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text("PAYS", Modifier.weight(0.5f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("ÉVÉNEMENT", Modifier.weight(2.6f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("ACTUEL", Modifier.weight(0.9f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("PRÉV.", Modifier.weight(0.8f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("ÉVÉNEMENT", Modifier.weight(2.4f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("DÉLAI", Modifier.weight(0.8f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("ACTUEL", Modifier.weight(0.85f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("PRÉV.", Modifier.weight(0.75f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text("PRÉC.", Modifier.weight(0.8f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             StatDivider()
@@ -237,6 +359,13 @@ fun DesktopCalendarView(
                                     DirectionalBias.HAUSSIER -> mc.bullish
                                     DirectionalBias.BAISSIER -> mc.bearish
                                     else -> MaterialTheme.colorScheme.onSurface
+                                }
+                                val delta = ev.scheduledAtEpochMs - nowMs
+                                val statusTxt = when {
+                                    ev.actual.isNotBlank() -> "Publié"
+                                    delta > 0 -> TradingSessionHelper.formatCountdown(delta)
+                                    delta > -15 * 60_000L -> "En cours"
+                                    else -> "Passé"
                                 }
                                 val isExpanded = expandedEventId == ev.id
                                 val isAnalyzing = ev.id in state.analyzingEventIds
@@ -249,7 +378,7 @@ fun DesktopCalendarView(
                                     ) {
                                         Text(DesktopTimeFmt.clockHm(ev.scheduledAtEpochMs), Modifier.weight(0.7f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
                                         Text(ev.country, Modifier.weight(0.5f), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = if (ev.impact == EventImpact.HIGH) mc.bearish else mc.goldAccent)
-                                        Column(Modifier.weight(2.6f)) {
+                                        Column(Modifier.weight(2.4f)) {
                                             Text(ev.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
                                             if (surprise != null) {
                                                 Text(surprise.verdictShortFr, style = MaterialTheme.typography.labelSmall, color = actualColor)
@@ -259,8 +388,14 @@ fun DesktopCalendarView(
                                                 Text(listOf(ev.period, ev.feedProvider).filter { it.isNotBlank() }.joinToString(" • "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         }
-                                        Text(ev.actual.ifBlank { "—" }, Modifier.weight(0.9f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = actualColor)
-                                        Text(ev.forecast.ifBlank { "—" }, Modifier.weight(0.8f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
+                                        Text(
+                                            text = statusTxt,
+                                            Modifier.weight(0.8f),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            color = if (ev.actual.isNotBlank()) mc.bullish else if (delta in -15 * 60_000L..15 * 60_000L) mc.bearish else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(ev.actual.ifBlank { "—" }, Modifier.weight(0.85f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = actualColor)
+                                        Text(ev.forecast.ifBlank { "—" }, Modifier.weight(0.75f), style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily))
                                         Text(
                                             text = if (ev.revisedPrevious.isNotBlank()) "${ev.previous} (${ev.revisedPrevious})" else ev.previous.ifBlank { "—" },
                                             Modifier.weight(0.8f),
@@ -354,9 +489,11 @@ fun DesktopCalendarView(
 @Composable
 fun DesktopSettingsView(
     state: DesktopUiState,
+    hasCrashLog: Boolean,
     onUpdateSettings: ((DesktopSettings) -> DesktopSettings) -> Unit,
     onResetDataUsage: () -> Unit,
     onClearCache: () -> Unit,
+    onOpenDataDir: () -> Unit,
     onTestNotification: () -> Unit
 ) {
     val mc = LocalMarketColors.current
@@ -405,13 +542,35 @@ fun DesktopSettingsView(
                             StatDivider()
                             Text("PRIX CIBLE XAUUSD", style = MaterialTheme.typography.labelSmall, color = mc.goldAccent)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(targetDraft, { targetDraft = it }, singleLine = true, placeholder = { Text("Ex: 2950.00") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(
+                                    value = targetDraft,
+                                    onValueChange = { targetDraft = it },
+                                    singleLine = true,
+                                    placeholder = { Text("Ex: 2950.00") },
+                                    trailingIcon = {
+                                        if (targetDraft.isNotEmpty()) {
+                                            TextButton(onClick = {
+                                                targetDraft = ""
+                                                onUpdateSettings { it.copy(customAlertPrice = null) }
+                                            }) { Text("×") }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
                                 FilterChip(selected = s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = true) } }, label = { Text("≥") })
                                 FilterChip(selected = !s.customAlertAbove, onClick = { onUpdateSettings { it.copy(customAlertAbove = false) } }, label = { Text("≤") })
                                 Button(onClick = {
                                     val v = targetDraft.replace(",", ".").toDoubleOrNull()
                                     onUpdateSettings { it.copy(customAlertPrice = v?.takeIf { p -> p > 0.0 }) }
                                 }) { Text("OK") }
+                            }
+                            s.customAlertPrice?.let { activeTarget ->
+                                val cond = if (s.customAlertAbove) "≥" else "≤"
+                                Text(
+                                    "Alerte active : XAUUSD $cond ${String.format(Locale.US, "%,.2f $", activeTarget)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = mc.bullish
+                                )
                             }
                             OutlinedButton(onClick = onTestNotification, modifier = Modifier.fillMaxWidth()) { Text("Tester la notification Windows") }
                         }
@@ -447,7 +606,7 @@ fun DesktopSettingsView(
 
                         DesktopCard {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("DONNÉES & AFFICHAGE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                Text("DONNÉES, DIAGNOSTIC & AFFICHAGE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
                                 SettingSwitch("Thème sombre (Terminal)", s.darkTheme) { v -> onUpdateSettings { it.copy(darkTheme = v) } }
                                 SettingSwitch("Mode partage 4G (Éco mégas : 60s / 30m)", s.ecoMode4G) { v -> onUpdateSettings { it.copy(ecoMode4G = v) } }
                                 if (s.ecoMode4G) {
@@ -470,37 +629,63 @@ fun DesktopSettingsView(
                                     }
                                 }
                                 KeyValueRow("Consommation aujourd'hui", DesktopDataUsageTracker.formatBytes(state.todayDataBytes), mc.goldAccent)
+                                if (hasCrashLog) {
+                                    Text("Un journal d'erreur (crash.log) est présent dans le dossier données.", style = MaterialTheme.typography.labelSmall, color = mc.bearish)
+                                }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(onClick = onResetDataUsage) { Text("Réinitialiser compteur") }
                                     OutlinedButton(onClick = onClearCache) { Text("Vider cache & actualiser") }
+                                    OutlinedButton(onClick = onOpenDataDir) { Text("Ouvrir dossier données / logs") }
                                 }
+                                Text(
+                                    "XauCore Desktop v1.0.4 • Fuseau Madagascar (EAT / UTC+3) • Raccourcis : F5 / Ctrl+R, F11 (Plein écran), Ctrl+1..5",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
 
                         DesktopCard {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("SOURCES RSS ACTIVES", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                                NewsSourceCatalog.rssNewsSources.forEach { src ->
-                                    val enabled = src.id !in s.disabledSourceIds
+                                Text("SANTÉ DES FLUX & SOURCES", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                NewsSourceCatalog.allSources.forEach { src ->
+                                    val isRss = src.isRssNews
+                                    val enabled = !isRss || src.id !in s.disabledSourceIds
                                     val health = state.sourceHealth.firstOrNull { it.sourceId == src.id }
-                                    val statusTxt = when (health?.availability) {
-                                        SourceAvailability.ONLINE -> "En ligne (${health.itemCount})"
-                                        SourceAvailability.UNAVAILABLE -> "Indispo"
-                                        SourceAvailability.DISABLED -> "Off"
-                                        null -> "—"
+                                    val color = when (health?.availability) {
+                                        SourceAvailability.ONLINE -> mc.bullish
+                                        SourceAvailability.UNAVAILABLE -> mc.bearish
+                                        SourceAvailability.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    val statusTxt = buildString {
+                                        when (health?.availability) {
+                                            SourceAvailability.ONLINE -> append("En ligne (${health.itemCount})")
+                                            SourceAvailability.UNAVAILABLE -> append("Indispo")
+                                            SourceAvailability.DISABLED -> append("Désactivée")
+                                            null -> append("En attente")
+                                        }
+                                        health?.lastCheckedEpochMs?.takeIf { it > 0L }?.let {
+                                            append(" • ${DesktopTimeFmt.clockHm(it)} EAT")
+                                        }
+                                        health?.errorMessage?.takeIf { it.isNotBlank() }?.let {
+                                            append(" • $it")
+                                        }
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(src.name, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
-                                            Text(statusTxt, style = MaterialTheme.typography.labelSmall, color = if (health?.availability == SourceAvailability.ONLINE) mc.bullish else MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(statusTxt, style = MaterialTheme.typography.labelSmall, color = color)
                                         }
-                                        Switch(checked = enabled, onCheckedChange = { on ->
-                                            onUpdateSettings { prev ->
-                                                val set = prev.disabledSourceIds.toMutableSet()
-                                                if (on) set.remove(src.id) else set.add(src.id)
-                                                prev.copy(disabledSourceIds = set)
-                                            }
-                                        })
+                                        if (isRss) {
+                                            Switch(checked = enabled, onCheckedChange = { on ->
+                                                onUpdateSettings { prev ->
+                                                    val set = prev.disabledSourceIds.toMutableSet()
+                                                    if (on) set.remove(src.id) else set.add(src.id)
+                                                    prev.copy(disabledSourceIds = set)
+                                                }
+                                            })
+                                        }
                                     }
                                 }
                             }

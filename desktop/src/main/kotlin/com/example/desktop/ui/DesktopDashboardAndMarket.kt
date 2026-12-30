@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -29,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,12 +41,15 @@ import com.example.desktop.data.DesktopXauFilters
 import com.example.desktop.tray.DesktopNotifier
 import com.example.desktop.ui.theme.LocalMarketColors
 import com.example.desktop.ui.theme.MonoFontFamily
+import com.example.model.ConfluenceScore
+import com.example.model.DirectionalBias
 import com.example.model.DivergenceSeverity
 import com.example.model.EventImpact
 import com.example.model.GoldMarketHours
 import com.example.model.GoldTechnicals
 import com.example.model.H1TrendLabel
 import com.example.model.MacroQuote
+import com.example.model.MacroSurpriseEvaluator
 import com.example.model.TradingSessionHelper
 import com.example.model.XauConfluenceCalculator
 import kotlinx.coroutines.delay
@@ -65,6 +68,7 @@ fun DesktopDashboardView(
 ) {
     val mc = LocalMarketColors.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var copiedFlashMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
@@ -80,6 +84,7 @@ fun DesktopDashboardView(
     val holidayHint = remember(nowMs / 60_000L) {
         if (!state.marketStatus.isClosed) GoldMarketHours.upcomingHolidayWidgetHint(nowMs) else null
     }
+    val showCopied = copiedFlashMs > 0L && (nowMs - copiedFlashMs) < 2_500L
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 1000.dp
@@ -103,6 +108,16 @@ fun DesktopDashboardView(
                 }
             }
 
+            // Urgent ±15 min Macro Volatility Banner
+            item {
+                DesktopNewsLockoutBanner(
+                    events = state.calendarEvents,
+                    nowMs = nowMs,
+                    isSniperActive = state.isSniperActive,
+                    onOpenCalendar = onOpenCalendar
+                )
+            }
+
             // Top Cockpit (2-col on wide screens, 1-col on compact laptops)
             item {
                 val heroCard: @Composable (Modifier) -> Unit = { mod ->
@@ -111,19 +126,35 @@ fun DesktopDashboardView(
                             Row(
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.Top
                             ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("XAUUSD SPOT LIVE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("XAUUSD SPOT LIVE", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = mc.goldAccent)
+                                        if (showCopied) {
+                                            Surface(shape = RoundedCornerShape(4.dp), color = mc.bullishContainer) {
+                                                Text("Copié !", style = MaterialTheme.typography.labelSmall, color = mc.bullish, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                                            }
+                                        }
+                                    }
                                     val quote = state.goldQuote
                                     if (quote != null) {
-                                        val sign = if (quote.changePercent >= 0) "+" else ""
-                                        val color = if (quote.changePercent >= 0) mc.bullish else mc.bearish
-                                        Row(
-                                            verticalAlignment = Alignment.Bottom,
+                                        val meta = state.quoteMeta
+                                        val hasChange = meta.hasRealChange
+                                        val pct = quote.changePercent
+                                        val deltaUsd = meta.refClose?.takeIf { it > 0.0 }?.let { quote.price - it }
+                                        val sign = if (pct >= 0) "+" else ""
+                                        val color = when {
+                                            !hasChange -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            pct >= 0 -> mc.bullish
+                                            else -> mc.bearish
+                                        }
+                                        FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier.clickable {
                                                 DesktopNotifier.copyToClipboard(String.format(Locale.US, "%.2f", quote.price))
+                                                copiedFlashMs = System.currentTimeMillis()
                                             }
                                         ) {
                                             Text(
@@ -131,19 +162,59 @@ fun DesktopDashboardView(
                                                 style = MaterialTheme.typography.headlineLarge.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
-                                            Text(
-                                                text = "$sign${String.format(Locale.US, "%.2f%%", quote.changePercent)}",
-                                                style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
-                                                color = color
-                                            )
+                                            if (hasChange) {
+                                                val deltaStr = deltaUsd?.let {
+                                                    val ds = if (it >= 0) "+" else ""
+                                                    String.format(Locale.US, "%s%.2f $  ", ds, it)
+                                                }.orEmpty()
+                                                Text(
+                                                    text = "$deltaStr($sign${String.format(Locale.US, "%.2f%%", pct)})",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                                    color = color,
+                                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "Δ —",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoFontFamily),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.align(Alignment.CenterVertically)
+                                                )
+                                            }
                                         }
-                                        val spreadText = quote.spreadUsd?.let { String.format(Locale.US, " • Spread %.2f$", it) }.orEmpty()
+
+                                        // Bid / Ask / Spread institutional strip
+                                        if (quote.bid != null && quote.ask != null) {
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                QuoteMiniPill("BID", String.format(Locale.US, "%,.2f", quote.bid!!), mc.bullish)
+                                                QuoteMiniPill("ASK", String.format(Locale.US, "%,.2f", quote.ask!!), mc.bearish)
+                                                quote.spreadUsd?.let { sp ->
+                                                    val pts = quote.spreadPoints?.let { " ($it pts)" }.orEmpty()
+                                                    QuoteMiniPill("SPREAD", String.format(Locale.US, "%.2f$%s", sp, pts), if (sp <= 0.65) mc.goldAccent else mc.bearish)
+                                                }
+                                            }
+                                        }
+
+                                        val refTag = if (hasChange && meta.refLabelFr.isNotBlank()) " • ${meta.refLabelFr}" else ""
                                         val cacheTag = if (state.isFromLocalCache) " • Cache local" else ""
                                         Text(
-                                            "${quote.sourceName}$spreadText$cacheTag • Cliquer prix = copier",
+                                            "${quote.sourceName}$refTag$cacheTag • Cliquer prix = copier",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+
+                                        // Live Day High / Low Range Bar
+                                        val lvl = state.confluence?.keyLevels
+                                        if (lvl?.todayLow != null && lvl.todayHigh != null && lvl.todayHigh!! > lvl.todayLow!!) {
+                                            DesktopRangeBar(
+                                                lowLabel = String.format(Locale.US, "Bas jour %,.2f", lvl.todayLow!!),
+                                                highLabel = String.format(Locale.US, "Haut jour %,.2f", lvl.todayHigh!!),
+                                                low = lvl.todayLow!!,
+                                                high = lvl.todayHigh!!,
+                                                spot = quote.price,
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            )
+                                        }
                                     } else {
                                         Text("Cotation en attente...", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
@@ -237,21 +308,31 @@ fun DesktopDashboardView(
                 val sideColumn: @Composable (Modifier) -> Unit = { mod ->
                     Column(mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         DesktopCard {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("HORLOGE SESSION (MADAGASCAR EAT)", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                                Text(
-                                    text = "${clock.formattedHm}:${clock.formattedSec}",
-                                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("HORLOGE SESSION (MADAGASCAR EAT)", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                    Text(
+                                        text = "${session.type.shortLabelFr.uppercase()}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (state.marketStatus.isClosed) mc.bearish else mc.bullish
+                                    )
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                                    Text(
+                                        text = "${clock.formattedHm}:${clock.formattedSec}",
+                                        style = MaterialTheme.typography.headlineMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "${session.nextSessionLabelFr} : ${TradingSessionHelper.formatCountdownWithSeconds(session.nextChangeInMs)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DesktopSessionTimelineBar(clock.fractionalHour, state.marketStatus.isClosed)
                                 Text(
                                     text = "${session.type.labelFr} • ${session.closureReasonFr ?: session.type.volatilityLabelFr}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (state.marketStatus.isClosed) mc.bearish else mc.bullish
-                                )
-                                Text(
-                                    text = "${session.nextSessionLabelFr} dans ${TradingSessionHelper.formatCountdownWithSeconds(session.nextChangeInMs)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (state.marketStatus.isClosed) mc.bearish else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -275,15 +356,7 @@ fun DesktopDashboardView(
                         }
 
                         if (confluence != null) {
-                            DesktopCard(modifier = Modifier.clickable { onOpenMarket() }) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("CONFLUENCE MACRO", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
-                                        BiasPill(confluence.dominantBias, "${confluence.scorePercent}% (${confluence.alignedCount}/${confluence.totalCount})")
-                                    }
-                                    Text(confluence.verdictFr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
+                            ConfluenceBreakdownCard(confluence = confluence, onClick = onOpenMarket)
                         }
                     }
                 }
@@ -318,14 +391,31 @@ fun DesktopDashboardView(
                                 Text("Aucune annonce majeure à venir.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             } else {
                                 nextEvents.forEachIndexed { idx, ev ->
+                                    val surprise = remember(ev.actual, ev.forecast, ev.title) { MacroSurpriseEvaluator.assess(ev) }
+                                    val delta = ev.scheduledAtEpochMs - nowMs
+                                    val cdLabel = when {
+                                        ev.actual.isNotBlank() -> ev.actual
+                                        delta > 0 -> "dans ${TradingSessionHelper.formatCountdown(delta)}"
+                                        else -> "En cours"
+                                    }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text("${DesktopTimeFmt.clockHm(ev.scheduledAtEpochMs)} EAT • ${ev.country} • ${ev.title}", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
-                                            Text("Prév: ${ev.forecast.ifBlank { "—" }} | Préc: ${ev.previous.ifBlank { "—" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = "Prév: ${ev.forecast.ifBlank { "—" }} | Préc: ${ev.previous.ifBlank { "—" }}" + (surprise?.let { " • ${it.verdictShortFr}" }.orEmpty()),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = when (surprise?.biasForXau) {
+                                                    DirectionalBias.HAUSSIER -> mc.bullish
+                                                    DirectionalBias.BAISSIER -> mc.bearish
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
                                         }
-                                        if (ev.actual.isNotBlank()) {
-                                            Text(ev.actual, style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = mc.bullish)
-                                        }
+                                        Text(
+                                            text = cdLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold),
+                                            color = if (ev.actual.isNotBlank()) mc.bullish else if (delta <= 15 * 60_000L) mc.bearish else mc.goldAccent
+                                        )
                                     }
                                     if (idx < nextEvents.lastIndex) StatDivider()
                                 }
@@ -379,6 +469,56 @@ fun DesktopDashboardView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfluenceBreakdownCard(confluence: ConfluenceScore, onClick: (() -> Unit)? = null) {
+    val mc = LocalMarketColors.current
+    val mod = if (onClick != null) Modifier.clickable { onClick() } else Modifier
+    DesktopCard(modifier = mod) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("CONFLUENCE MACRO", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                BiasPill(confluence.dominantBias, "${confluence.scorePercent}% (${confluence.alignedCount}/${confluence.totalCount})")
+            }
+            val barColor = when (confluence.dominantBias) {
+                DirectionalBias.HAUSSIER -> mc.bullish
+                DirectionalBias.BAISSIER -> mc.bearish
+                DirectionalBias.NEUTRE -> mc.neutral
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                Box(Modifier.fillMaxWidth((confluence.scorePercent / 100f).coerceIn(0.03f, 1f)).height(6.dp).clip(RoundedCornerShape(3.dp)).background(barColor))
+            }
+            Text(confluence.verdictFr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                confluence.signals.forEach { sig ->
+                    BiasPill(sig.bias, "${sig.label} ${sig.valueLabel}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuoteMiniPill(label: String, value: String, color: androidx.compose.ui.graphics.Color) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f))
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(value, style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = color)
+        }
+    }
+}
+
 @Composable
 private fun CheckBadge(label: String, detail: String, ok: Boolean, modifier: Modifier = Modifier) {
     val mc = LocalMarketColors.current
@@ -404,6 +544,9 @@ fun DesktopMarketView(state: DesktopUiState) {
     val distances = remember(spot, levels) { GoldTechnicals.computeLevelDistances(spot, levels) }
     val rounds = remember(spot) { GoldTechnicals.computeRoundNumbers(spot, 50.0) }
     val divergence = remember(state.goldQuote, state.confluence) { GoldTechnicals.detectMacroDivergence(state.goldQuote, state.confluence) }
+    val confluence = remember(state.synthesis, state.goldQuote, state.confluence) {
+        XauConfluenceCalculator.evaluate(state.synthesis, state.goldQuote, state.confluence)
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isWide = maxWidth >= 1000.dp
@@ -421,7 +564,7 @@ fun DesktopMarketView(state: DesktopUiState) {
                 val leftCol: @Composable (Modifier) -> Unit = { mod ->
                     Column(mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (levels != null && levels.intradayBars.size >= 4) {
-                            DesktopIntradayChart(levels, state.goldQuote)
+                            DesktopIntradayChart(levels, state.goldQuote, hasRealChange = state.quoteMeta.hasRealChange)
                         } else {
                             DesktopCard {
                                 Text("Graphique intraday en attente de bougies réelles (cliquez Actualiser).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -432,7 +575,7 @@ fun DesktopMarketView(state: DesktopUiState) {
                             DesktopCard {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("RSI(14) & EMA 20/50 LOCAL", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                        Text("RSI(14) & EMA 20/50 LOCAL (${h1.barCount} bougies H1)", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
                                         val tc = when (h1.trend) {
                                             H1TrendLabel.HAUSSIER -> mc.bullish
                                             H1TrendLabel.BAISSIER -> mc.bearish
@@ -447,8 +590,38 @@ fun DesktopMarketView(state: DesktopUiState) {
                                             Box(Modifier.fillMaxWidth((rsi / 100.0).toFloat().coerceIn(0.02f, 1f)).height(8.dp).clip(RoundedCornerShape(4.dp)).background(rc))
                                         }
                                     }
-                                    KeyValueRow("EMA 20", h1.ema20?.let { String.format(Locale.US, "%,.2f $", it) } ?: "—")
+                                    KeyValueRow("EMA 20", h1.ema20?.let { String.format(Locale.US, "%,.2f $", it) } ?: "—", mc.goldAccent)
                                     KeyValueRow("EMA 50", h1.ema50?.let { String.format(Locale.US, "%,.2f $", it) } ?: "—")
+                                }
+                            }
+                        }
+
+                        // Complete Key Market Levels Table (Open, Asian Range, PDH/PDL/PDC, Day Range, ADR 5j)
+                        if (levels != null && levels.hasAnyLevel) {
+                            DesktopCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("NIVEAUX CLÉS DE SESSION & RANGE", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                    levels.todayOpen?.let { KeyValueRow("Open Session (17h NY)", String.format(Locale.US, "%,.2f $", it)) }
+                                    levels.previousDayHigh?.let { KeyValueRow("PDH (Plus Haut veille)", String.format(Locale.US, "%,.2f $", it), mc.bearish) }
+                                    levels.previousDayLow?.let { KeyValueRow("PDL (Plus Bas veille)", String.format(Locale.US, "%,.2f $", it), mc.bullish) }
+                                    levels.previousDayClose?.let { KeyValueRow("PDC (Clôture veille)", String.format(Locale.US, "%,.2f $", it), mc.goldAccent) }
+                                    if (levels.asianRangeHigh != null || levels.asianRangeLow != null) {
+                                        StatDivider()
+                                        val asiaState = if (levels.asianSessionComplete) "Terminé" else "En cours"
+                                        Text("RANGE ASIE (03h–10h EAT • $asiaState)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        levels.asianRangeHigh?.let { KeyValueRow("Asie High", String.format(Locale.US, "%,.2f $", it), mc.bearish) }
+                                        levels.asianRangeLow?.let { KeyValueRow("Asie Low", String.format(Locale.US, "%,.2f $", it), mc.bullish) }
+                                    }
+                                    if (spot != null && levels.todayLow != null && levels.todayHigh != null && levels.todayHigh!! > levels.todayLow!!) {
+                                        StatDivider()
+                                        DesktopRangeBar(
+                                            lowLabel = String.format(Locale.US, "Bas %,.2f $", levels.todayLow!!),
+                                            highLabel = String.format(Locale.US, "Haut %,.2f $", levels.todayHigh!!),
+                                            low = levels.todayLow!!,
+                                            high = levels.todayHigh!!,
+                                            spot = spot
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -478,6 +651,10 @@ fun DesktopMarketView(state: DesktopUiState) {
 
                 val rightCol: @Composable (Modifier) -> Unit = { mod ->
                     Column(mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (confluence != null) {
+                            ConfluenceBreakdownCard(confluence = confluence)
+                        }
+
                         if (divergence != null) {
                             val accent = when (divergence.severity) {
                                 DivergenceSeverity.DIVERGENCE -> mc.bearish
@@ -519,13 +696,27 @@ fun DesktopMarketView(state: DesktopUiState) {
                                     levels.adrUsd?.let { adr ->
                                         StatDivider()
                                         val used = levels.todayRangeUsd ?: 0.0
+                                        val pct = levels.adrConsumedPercent ?: 0
+                                        val ac = if (pct >= 90) mc.bearish else mc.bullish
                                         KeyValueRow(
                                             "ADR 5j / Amplitude jour",
-                                            String.format(Locale.US, "%.2f $ / %.2f $ (%d%%)", adr, used, levels.adrConsumedPercent ?: 0),
-                                            if ((levels.adrConsumedPercent ?: 0) >= 90) mc.bearish else mc.bullish
+                                            String.format(Locale.US, "%.2f $ / %.2f $ (%d%%)", adr, used, pct),
+                                            ac
                                         )
+                                        Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                            Box(Modifier.fillMaxWidth((pct / 100f).coerceIn(0.02f, 1f)).height(7.dp).clip(RoundedCornerShape(4.dp)).background(ac))
+                                        }
                                     }
                                 }
+                            }
+                        }
+
+                        DesktopCard {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("REPÈRES DE CORRÉLATION XAUUSD", style = MaterialTheme.typography.labelMedium, color = mc.goldAccent)
+                                Text("• DXY & US10Y (inverse) : une hausse du dollar ou des taux US tend à peser sur l'or.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("• XAGUSD (directe) : l'argent confirme généralement les impulsions des métaux précieux.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("• VIX (refuge) : un pic de stress actions soutient souvent la demande refuge sur l'or.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }

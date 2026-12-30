@@ -27,7 +27,9 @@ data class MarketColors(
     val neutralContainer: Color,
     val goldAccent: Color,
     val goldContainer: Color
-)
+) {
+    fun onSurfaceDotFallback(): Color = if (isDark) Color.White else Color(0xFF0B1113)
+}
 
 private val DarkMarketColors = MarketColors(
     isDark = true,

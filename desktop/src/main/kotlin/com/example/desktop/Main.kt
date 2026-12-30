@@ -14,14 +14,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -53,12 +59,20 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.FlowPreview
 import com.example.desktop.data.DesktopDataUsageTracker
 import com.example.desktop.tray.DesktopNotifier
 import com.example.desktop.ui.DesktopCalendarView
@@ -68,7 +82,9 @@ import com.example.desktop.ui.DesktopNewsView
 import com.example.desktop.ui.DesktopSettingsView
 import com.example.desktop.ui.DesktopTimeFmt
 import com.example.desktop.ui.theme.LocalMarketColors
+import com.example.desktop.ui.theme.MonoFontFamily
 import com.example.desktop.ui.theme.XauCoreDesktopTheme
+import com.example.model.MacroQuote
 import java.awt.Dimension
 import java.awt.Frame
 import java.io.File
@@ -103,13 +119,17 @@ fun main() {
             var currentTab by remember { mutableStateOf(DesktopTab.DASHBOARD) }
             val appIcon = remember { DesktopNotifier.loadAppImage().toPainter() }
 
-            val windowTitle = remember(state.goldQuote, state.marketStatus) {
+            val windowTitle = remember(state.goldQuote, state.quoteMeta, state.marketStatus) {
                 when {
                     state.marketStatus.isClosed -> "XauCore — Marché fermé (${state.marketStatus.shortReasonFr})"
                     state.goldQuote != null -> {
                         val q = state.goldQuote!!
-                        val sign = if (q.changePercent >= 0) "+" else ""
-                        String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", q.price, sign, q.changePercent)
+                        if (state.quoteMeta.hasRealChange) {
+                            val sign = if (q.changePercent >= 0) "+" else ""
+                            String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", q.price, sign, q.changePercent)
+                        } else {
+                            String.format(Locale.US, "XauCore — XAUUSD %,.2f $", q.price)
+                        }
                     }
                     else -> "XauCore — Terminal XAUUSD"
                 }
@@ -130,6 +150,44 @@ fun main() {
                 onDispose { controller.dispose() }
             }
 
+            val initialSettings = remember { controller.storage.settings.value }
+            val windowState = rememberWindowState(
+                placement = if (initialSettings.windowMaximized) WindowPlacement.Maximized else WindowPlacement.Floating,
+                position = WindowPosition.Aligned(Alignment.Center),
+                size = DpSize(
+                    initialSettings.windowWidthDp.coerceIn(880, 3840).dp,
+                    initialSettings.windowHeightDp.coerceIn(620, 2160).dp
+                )
+            )
+            var lastNormalPlacement by remember {
+                mutableStateOf(
+                    if (initialSettings.windowMaximized) WindowPlacement.Maximized else WindowPlacement.Floating
+                )
+            }
+
+            fun toggleFullscreen() {
+                if (windowState.placement == WindowPlacement.Fullscreen) {
+                    windowState.placement = lastNormalPlacement
+                } else {
+                    lastNormalPlacement = if (windowState.placement == WindowPlacement.Maximized) {
+                        WindowPlacement.Maximized
+                    } else {
+                        WindowPlacement.Floating
+                    }
+                    windowState.placement = WindowPlacement.Fullscreen
+                }
+            }
+
+            PersistWindowGeometryEffect(
+                windowState = windowState,
+                onUpdateLastNormal = { lastNormalPlacement = it },
+                onSave = { w, h, max ->
+                    val fallbackW = controller.storage.settings.value.windowWidthDp
+                    val fallbackH = controller.storage.settings.value.windowHeightDp
+                    controller.saveWindowGeometry(w ?: fallbackW, h ?: fallbackH, maximized = max)
+                }
+            )
+
             Window(
                 onCloseRequest = {
                     if (state.settings.minimizeToTray && java.awt.SystemTray.isSupported()) {
@@ -147,10 +205,18 @@ fun main() {
                 visible = windowVisible,
                 title = windowTitle,
                 icon = appIcon,
-                state = WindowState(size = DpSize(1200.dp, 780.dp)),
+                state = windowState,
                 onPreviewKeyEvent = { ev ->
                     if (ev.type == KeyEventType.KeyDown) {
                         when {
+                            ev.key == Key.F11 -> {
+                                toggleFullscreen()
+                                true
+                            }
+                            ev.key == Key.Escape && windowState.placement == WindowPlacement.Fullscreen -> {
+                                windowState.placement = lastNormalPlacement
+                                true
+                            }
                             ev.key == Key.F5 || (ev.isCtrlPressed && ev.key == Key.R) -> {
                                 controller.refreshAll(forceSynthesis = false)
                                 true
@@ -165,10 +231,17 @@ fun main() {
                     } else false
                 }
             ) {
-                window.minimumSize = Dimension(880, 620)
+                LaunchedEffect(Unit) {
+                    window.minimumSize = Dimension(880, 620)
+                }
                 LaunchedEffect(restoreToken) {
                     if (restoreToken > 0) {
-                        window.extendedState = window.extendedState and Frame.ICONIFIED.inv()
+                        windowState.isMinimized = false
+                        val baseState = window.extendedState and Frame.ICONIFIED.inv()
+                        window.extendedState = when (windowState.placement) {
+                            WindowPlacement.Maximized -> baseState or Frame.MAXIMIZED_BOTH
+                            else -> baseState
+                        }
                         window.toFront()
                         window.requestFocus()
                     }
@@ -178,6 +251,8 @@ fun main() {
                         controller = controller,
                         state = state,
                         currentTab = currentTab,
+                        isFullscreen = windowState.placement == WindowPlacement.Fullscreen,
+                        onToggleFullscreen = ::toggleFullscreen,
                         onSelectTab = { currentTab = it }
                     )
                 }
@@ -194,9 +269,12 @@ private fun XauCoreDesktopApp(
     controller: XauDesktopController,
     state: DesktopUiState,
     currentTab: DesktopTab,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     onSelectTab: (DesktopTab) -> Unit
 ) {
     val mc = LocalMarketColors.current
+    val pendingNewsCount = remember(state.articles) { state.articles.count { !it.isAnalyzed } }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -220,7 +298,22 @@ private fun XauCoreDesktopApp(
                     NavigationRailItem(
                         selected = selected,
                         onClick = { onSelectTab(tab) },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                        icon = {
+                            if (tab == DesktopTab.NEWS && pendingNewsCount > 0 && state.settings.geminiApiKey.isNotBlank()) {
+                                BadgedBox(badge = {
+                                    Badge(
+                                        containerColor = mc.goldAccent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ) {
+                                        Text(pendingNewsCount.coerceAtMost(99).toString())
+                                    }
+                                }) {
+                                    Icon(tab.icon, contentDescription = tab.label)
+                                }
+                            } else {
+                                Icon(tab.icon, contentDescription = tab.label)
+                            }
+                        },
                         label = { Text(tab.label, maxLines = 1) },
                         colors = NavigationRailItemDefaults.colors(
                             selectedIconColor = mc.bullish,
@@ -295,12 +388,21 @@ private fun XauCoreDesktopApp(
                                 )
                             } else {
                                 IconButton(onClick = { controller.refreshAll(forceSynthesis = false) }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Actualiser", tint = mc.goldAccent)
+                                    Icon(Icons.Default.Refresh, contentDescription = "Actualiser (F5)", tint = mc.goldAccent)
                                 }
+                            }
+                            IconButton(onClick = onToggleFullscreen) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    contentDescription = if (isFullscreen) "Quitter le plein écran (F11)" else "Plein écran (F11)",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                MacroTickerTapeBar(state = state, onClick = { onSelectTab(DesktopTab.MARKET) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 // Active screen
@@ -315,7 +417,10 @@ private fun XauCoreDesktopApp(
                             onOpenSettings = { onSelectTab(DesktopTab.SETTINGS) }
                         )
                         DesktopTab.MARKET -> DesktopMarketView(state = state)
-                        DesktopTab.NEWS -> DesktopNewsView(state = state)
+                        DesktopTab.NEWS -> DesktopNewsView(
+                            state = state,
+                            onAnalyzePendingNews = controller::analyzePendingNewsOnly
+                        )
                         DesktopTab.CALENDAR -> DesktopCalendarView(
                             state = state,
                             onRefreshCalendar = controller::refreshCalendarOnly,
@@ -323,9 +428,11 @@ private fun XauCoreDesktopApp(
                         )
                         DesktopTab.SETTINGS -> DesktopSettingsView(
                             state = state,
+                            hasCrashLog = controller.hasCrashLog(),
                             onUpdateSettings = controller::updateSettings,
                             onResetDataUsage = controller::resetDataUsage,
                             onClearCache = controller::clearCacheAndRefresh,
+                            onOpenDataDir = controller::openDataDirectory,
                             onTestNotification = {
                                 DesktopNotifier.notify(
                                     title = "Test XauCore Desktop",
@@ -338,5 +445,105 @@ private fun XauCoreDesktopApp(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MacroTickerTapeBar(state: DesktopUiState, onClick: () -> Unit) {
+    val mc = LocalMarketColors.current
+    val scroll = rememberScrollState()
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            state.goldQuote?.let { q ->
+                val pctStr = if (state.quoteMeta.hasRealChange) {
+                    val sign = if (q.changePercent >= 0) "+" else ""
+                    String.format(Locale.US, " %s%.2f%%", sign, q.changePercent)
+                } else ""
+                val col = when {
+                    !state.quoteMeta.hasRealChange -> mc.goldAccent
+                    q.changePercent >= 0 -> mc.bullish
+                    else -> mc.bearish
+                }
+                TickerCell("XAUUSD", String.format(Locale.US, "%,.2f$%s", q.price, pctStr), col)
+                q.spreadUsd?.let { sp ->
+                    TickerCell("SPREAD", String.format(Locale.US, "%.2f$", sp), if (sp <= 0.65) mc.goldAccent else mc.bearish)
+                }
+            } ?: TickerCell("XAUUSD", "—", MaterialTheme.colorScheme.onSurfaceVariant)
+
+            TickerMacroCell("DXY", state.confluence?.dxy)
+            TickerMacroCell("US10Y", state.confluence?.us10y)
+            TickerMacroCell("XAG", state.confluence?.xagUsd)
+            TickerMacroCell("VIX", state.confluence?.vix)
+
+            state.confluence?.goldSilverRatio?.let { r ->
+                TickerCell("AU/AG", String.format(Locale.US, "%.1f", r), mc.goldAccent)
+            }
+            if (state.isSniperActive) {
+                TickerCell("SNIPER", "ACTIF", mc.bearish)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TickerMacroCell(symbol: String, q: MacroQuote?) {
+    val mc = LocalMarketColors.current
+    if (q == null) {
+        TickerCell(symbol, "—", MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
+        val sign = if (q.changePercent >= 0) "+" else ""
+        val col = if (q.changePercent >= 0) mc.bullish else mc.bearish
+        TickerCell(symbol, String.format(Locale.US, "%.2f%s (%s%.2f%%)", q.value, q.unitSuffix.trim(), sign, q.changePercent), col)
+    }
+}
+
+@OptIn(FlowPreview::class)
+@Composable
+private fun PersistWindowGeometryEffect(
+    windowState: WindowState,
+    onUpdateLastNormal: (WindowPlacement) -> Unit,
+    onSave: (widthDp: Int?, heightDp: Int?, maximized: Boolean) -> Unit
+) {
+    LaunchedEffect(windowState) {
+        snapshotFlow {
+            val w = if (windowState.size.width.isSpecified) windowState.size.width.value.toInt() else null
+            val h = if (windowState.size.height.isSpecified) windowState.size.height.value.toInt() else null
+            Triple(w, h, windowState.placement)
+        }
+            .distinctUntilChanged()
+            .debounce(500L)
+            .collect { (w, h, placement) ->
+                when (placement) {
+                    WindowPlacement.Maximized -> {
+                        onUpdateLastNormal(WindowPlacement.Maximized)
+                        onSave(null, null, true)
+                    }
+                    WindowPlacement.Floating -> {
+                        if (w != null && h != null && w >= 880 && h >= 620) {
+                            onUpdateLastNormal(WindowPlacement.Floating)
+                            onSave(w, h, false)
+                        }
+                    }
+                    WindowPlacement.Fullscreen -> Unit
+                }
+            }
+    }
+}
+
+@Composable
+private fun TickerCell(label: String, value: String, valueColor: androidx.compose.ui.graphics.Color) {
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold), color = valueColor, maxLines = 1)
     }
 }

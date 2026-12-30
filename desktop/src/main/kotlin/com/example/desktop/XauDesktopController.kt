@@ -3,6 +3,7 @@ package com.example.desktop
 import com.example.desktop.ai.DesktopGeminiAnalyzer
 import com.example.desktop.data.DesktopDataUsageTracker
 import com.example.desktop.data.DesktopMarketClient
+import com.example.desktop.data.DesktopQuoteMeta
 import com.example.desktop.data.DesktopSettings
 import com.example.desktop.data.DesktopSnapshotCache
 import com.example.desktop.data.DesktopStorage
@@ -39,6 +40,7 @@ import kotlin.math.abs
 
 data class DesktopUiState(
     val goldQuote: GoldSpotQuote? = null,
+    val quoteMeta: DesktopQuoteMeta = DesktopQuoteMeta(),
     val confluence: MacroConfluenceSnapshot? = null,
     val synthesis: SessionSynthesis? = null,
     val articles: List<NewsArticle> = emptyList(),
@@ -46,6 +48,7 @@ data class DesktopUiState(
     val sourceHealth: List<SourceHealth> = emptyList(),
     val marketStatus: GoldMarketStatus = GoldMarketHours.status(),
     val isRefreshing: Boolean = false,
+    val isCalendarRefreshing: Boolean = false,
     val isSniperActive: Boolean = false,
     val statusText: String = "Initialisation...",
     val errorMessage: String? = null,
@@ -81,13 +84,17 @@ class XauDesktopController {
     private var autoRefreshJob: Job? = null
     private var sniperJob: Job? = null
 
+    private var lastSpotLoopSec: Int = -1
+    private var lastRefreshLoopMin: Int = -1
+    private var lastEcoLoopFlag: Boolean? = null
+
     init {
         DesktopDataUsageTracker.init(storage.getUsageFile())
         restoreSnapshot()
         scope.launch {
             storage.settings.collect { s ->
                 _uiState.value = _uiState.value.copy(settings = s)
-                restartLoops(s)
+                restartLoopsIfNeeded(s)
             }
         }
         scope.launch {
@@ -104,6 +111,7 @@ class XauDesktopController {
         val status = GoldMarketHours.status(System.currentTimeMillis(), snap.calendarEvents)
         _uiState.value = _uiState.value.copy(
             goldQuote = snap.goldQuote,
+            quoteMeta = snap.quoteMeta,
             confluence = snap.confluence,
             synthesis = snap.synthesis,
             articles = snap.articles,
@@ -126,6 +134,7 @@ class XauDesktopController {
             DesktopSnapshotCache.save(
                 file = storage.getSnapshotFile(),
                 goldQuote = st.goldQuote,
+                quoteMeta = st.quoteMeta,
                 confluence = st.confluence,
                 synthesis = st.synthesis,
                 articles = st.articles,
@@ -140,42 +149,86 @@ class XauDesktopController {
         val tip = when {
             st.marketStatus.isClosed -> "XauCore — Marché fermé (${st.marketStatus.shortReasonFr})"
             st.goldQuote != null -> {
-                val sign = if (st.goldQuote.changePercent >= 0) "+" else ""
-                String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", st.goldQuote.price, sign, st.goldQuote.changePercent)
+                if (st.quoteMeta.hasRealChange) {
+                    val sign = if (st.goldQuote.changePercent >= 0) "+" else ""
+                    String.format(Locale.US, "XauCore — XAUUSD %,.2f $ (%s%.2f%%)", st.goldQuote.price, sign, st.goldQuote.changePercent)
+                } else {
+                    String.format(Locale.US, "XauCore — XAUUSD %,.2f $", st.goldQuote.price)
+                }
             }
             else -> "XauCore — Terminal XAUUSD"
         }
         DesktopNotifier.updateTrayTooltip(tip)
     }
 
-    private fun restartLoops(s: DesktopSettings) {
-        spotLoopJob?.cancel()
+    private fun reconcileQuoteWithLevels(
+        quote: GoldSpotQuote,
+        meta: DesktopQuoteMeta,
+        macro: MacroConfluenceSnapshot?
+    ): Pair<GoldSpotQuote, DesktopQuoteMeta> {
+        if (meta.hasRealChange && abs(quote.changePercent) > 0.001) return quote to meta
+        val lvl = macro?.keyLevels ?: return quote to meta
+        val pdc = lvl.previousDayClose?.takeIf { it > 0.0 }
+        if (pdc != null) {
+            val pct = ((quote.price - pdc) / pdc) * 100.0
+            if (abs(pct) > 0.001 || !meta.hasRealChange) {
+                return quote.copy(changePercent = pct) to meta.copy(
+                    refClose = pdc,
+                    refLabelFr = "vs clôture H1 (PDC)",
+                    hasRealChange = true
+                )
+            }
+        }
+        val open = lvl.todayOpen?.takeIf { it > 0.0 }
+        if (open != null) {
+            val pct = ((quote.price - open) / open) * 100.0
+            if (abs(pct) > 0.001 || !meta.hasRealChange) {
+                return quote.copy(changePercent = pct) to meta.copy(
+                    refClose = open,
+                    refLabelFr = "vs open session",
+                    hasRealChange = true
+                )
+            }
+        }
+        return quote to meta
+    }
+
+    private fun restartLoopsIfNeeded(s: DesktopSettings) {
         val spotSec = s.effectiveSpotSeconds
-        if (spotSec > 0) {
-            // H1 levels (Yahoo 7d chart) every 5 min normal, 10 min in Eco 4G to minimize mobile data
-            val levelsEveryTicks = maxOf(1, (if (s.ecoMode4G) 600 else 300) / spotSec)
-            spotLoopJob = scope.launch {
-                var tick = 0
-                while (isActive) {
-                    delay(spotSec * 1_000L)
-                    val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
-                    if (!closed && !_uiState.value.isRefreshing) {
-                        refreshSpotAndMacro(includeLevels = (tick % levelsEveryTicks == 0))
-                        tick++
+        val eco = s.ecoMode4G
+        if (spotSec != lastSpotLoopSec || eco != lastEcoLoopFlag) {
+            lastSpotLoopSec = spotSec
+            lastEcoLoopFlag = eco
+            spotLoopJob?.cancel()
+            if (spotSec > 0) {
+                // H1 levels (Yahoo 7d chart) every 5 min normal, 10 min in Eco 4G to minimize mobile data
+                val levelsEveryTicks = maxOf(1, (if (eco) 600 else 300) / spotSec)
+                spotLoopJob = scope.launch {
+                    var tick = 0
+                    while (isActive) {
+                        delay(spotSec * 1_000L)
+                        val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
+                        if (!closed && !_uiState.value.isRefreshing) {
+                            refreshSpotAndMacro(includeLevels = (tick % levelsEveryTicks == 0))
+                            tick++
+                        }
                     }
                 }
             }
         }
 
-        autoRefreshJob?.cancel()
         val refreshMin = s.effectiveRefreshMinutes
-        if (refreshMin > 0) {
-            autoRefreshJob = scope.launch {
-                while (isActive) {
-                    delay(refreshMin * 60_000L)
-                    val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
-                    if (!closed && !_uiState.value.isRefreshing) {
-                        refreshAll(forceSynthesis = false)
+        if (refreshMin != lastRefreshLoopMin) {
+            lastRefreshLoopMin = refreshMin
+            autoRefreshJob?.cancel()
+            if (refreshMin > 0) {
+                autoRefreshJob = scope.launch {
+                    while (isActive) {
+                        delay(refreshMin * 60_000L)
+                        val closed = GoldMarketHours.isMarketClosed(calendarEvents = _uiState.value.calendarEvents)
+                        if (!closed && !_uiState.value.isRefreshing) {
+                            refreshAll(forceSynthesis = false)
+                        }
                     }
                 }
             }
@@ -335,14 +388,22 @@ class XauDesktopController {
                 val disabled = _uiState.value.settings.disabledSourceIds
                 val enabledRss = NewsSourceCatalog.rssNewsSources.filter { it.id !in disabled }
 
+                val curState = _uiState.value
                 val (quoteRes, macroRes, feedResults) = coroutineScope {
-                    val q = async { client.fetchGoldReferenceQuote() }
-                    val m = async { client.fetchMacroConfluence(includeKeyLevels = true, cachedKeyLevels = _uiState.value.confluence?.keyLevels) }
+                    val q = async {
+                        client.fetchGoldReferenceQuote(
+                            cachedKeyLevels = curState.confluence?.keyLevels,
+                            cachedRefClose = curState.quoteMeta.refClose,
+                            cachedRefSessionDayKey = curState.quoteMeta.refSessionDayKey
+                        )
+                    }
+                    val m = async { client.fetchMacroConfluence(includeKeyLevels = true, cachedKeyLevels = curState.confluence?.keyLevels) }
                     val f = enabledRss.map { src -> async { client.fetchNewsSource(src) } }.awaitAll()
                     Triple(q.await(), m.await(), f)
                 }
 
-                quoteRes.quote?.let { evaluatePriceAlerts(it, macroRes) }
+                val reconciled = quoteRes.quote?.let { q -> reconcileQuoteWithLevels(q, quoteRes.meta, macroRes) }
+                reconciled?.first?.let { evaluatePriceAlerts(it, macroRes) }
 
                 val healthList = buildList {
                     add(quoteRes.health)
@@ -383,7 +444,8 @@ class XauDesktopController {
                     .take(40)
 
                 _uiState.value = _uiState.value.copy(
-                    goldQuote = quoteRes.quote ?: _uiState.value.goldQuote,
+                    goldQuote = reconciled?.first ?: _uiState.value.goldQuote,
+                    quoteMeta = reconciled?.second ?: _uiState.value.quoteMeta,
                     confluence = macroRes,
                     articles = articles,
                     sourceHealth = healthList,
@@ -440,7 +502,14 @@ class XauDesktopController {
                         _uiState.value = _uiState.value.copy(statusText = "Synthèse macro XAUUSD...")
                         val upcoming = _uiState.value.calendarEvents.filter { it.scheduledAtEpochMs >= System.currentTimeMillis() - 3_600_000L }
                         runCatching {
-                            analyzer.synthesizeSession(articles, upcoming, _uiState.value.goldQuote, macroRes, apiKey)
+                            analyzer.synthesizeSession(
+                                articles = articles,
+                                upcomingEvents = upcoming,
+                                goldQuote = _uiState.value.goldQuote,
+                                confluence = macroRes,
+                                apiKey = apiKey,
+                                hasRealChange = _uiState.value.quoteMeta.hasRealChange
+                            )
                         }.onSuccess { syn ->
                             _uiState.value = _uiState.value.copy(synthesis = syn)
                         }.onFailure { if (aiError == null) aiError = it.message }
@@ -464,16 +533,21 @@ class XauDesktopController {
     }
 
     fun refreshCalendarOnly() {
+        if (_uiState.value.isCalendarRefreshing) return
         scope.launch {
-            _uiState.value = _uiState.value.copy(statusText = "Actualisation du calendrier...")
-            val prev = _uiState.value.calendarEvents.associateBy { it.id }
-            val res = client.fetchEconomicCalendar(sniperMode = false)
-            if (res.events.isNotEmpty()) mergeCalendar(res.events, prev)
-            _uiState.value = _uiState.value.copy(
-                sourceHealth = _uiState.value.sourceHealth.filter { it.sourceId != res.health.sourceId } + res.health,
-                statusText = res.health.errorMessage ?: "Calendrier mis à jour"
-            )
-            persistSnapshot()
+            _uiState.value = _uiState.value.copy(isCalendarRefreshing = true, statusText = "Actualisation du calendrier...")
+            try {
+                val prev = _uiState.value.calendarEvents.associateBy { it.id }
+                val res = client.fetchEconomicCalendar(sniperMode = false)
+                if (res.events.isNotEmpty()) mergeCalendar(res.events, prev)
+                _uiState.value = _uiState.value.copy(
+                    sourceHealth = _uiState.value.sourceHealth.filter { it.sourceId != res.health.sourceId } + res.health,
+                    statusText = res.health.errorMessage ?: "Calendrier mis à jour"
+                )
+                persistSnapshot()
+            } finally {
+                _uiState.value = _uiState.value.copy(isCalendarRefreshing = false)
+            }
         }
     }
 
@@ -489,7 +563,13 @@ class XauDesktopController {
         scope.launch {
             _uiState.value = _uiState.value.copy(analyzingEventIds = _uiState.value.analyzingEventIds + eventId, errorMessage = null)
             runCatching {
-                analyzer.analyzeEventScenario(ev, _uiState.value.goldQuote, _uiState.value.confluence, apiKey)
+                analyzer.analyzeEventScenario(
+                    event = ev,
+                    goldQuote = _uiState.value.goldQuote,
+                    confluence = _uiState.value.confluence,
+                    apiKey = apiKey,
+                    hasRealChange = _uiState.value.quoteMeta.hasRealChange
+                )
             }.onSuccess { out ->
                 val updated = _uiState.value.calendarEvents.map { cur ->
                     if (cur.id == eventId) {
@@ -512,22 +592,32 @@ class XauDesktopController {
     }
 
     private suspend fun refreshSpotAndMacro(includeLevels: Boolean) {
-        val quoteRes = client.fetchGoldReferenceQuote()
-        val macro = if (includeLevels || _uiState.value.confluence == null) {
+        val cur = _uiState.value
+        val quoteRes = client.fetchGoldReferenceQuote(
+            cachedKeyLevels = cur.confluence?.keyLevels,
+            cachedRefClose = cur.quoteMeta.refClose,
+            cachedRefSessionDayKey = cur.quoteMeta.refSessionDayKey
+        )
+        val macro = if (includeLevels || cur.confluence == null) {
             runCatching {
-                client.fetchMacroConfluence(includeKeyLevels = includeLevels, cachedKeyLevels = _uiState.value.confluence?.keyLevels)
-            }.getOrNull() ?: _uiState.value.confluence
-        } else _uiState.value.confluence
+                client.fetchMacroConfluence(includeKeyLevels = includeLevels, cachedKeyLevels = cur.confluence?.keyLevels)
+            }.getOrNull() ?: cur.confluence
+        } else cur.confluence
 
         quoteRes.quote?.let { q ->
-            if (macro != null) evaluatePriceAlerts(q, macro)
+            val (finalQuote, finalMeta) = reconcileQuoteWithLevels(q, quoteRes.meta, macro)
+            if (macro != null) evaluatePriceAlerts(finalQuote, macro)
+            val updatedHealth = cur.sourceHealth.filter { it.sourceId != quoteRes.health.sourceId } + quoteRes.health
             _uiState.value = _uiState.value.copy(
-                goldQuote = q,
-                confluence = macro ?: _uiState.value.confluence,
+                goldQuote = finalQuote,
+                quoteMeta = finalMeta,
+                confluence = macro ?: cur.confluence,
+                sourceHealth = updatedHealth,
                 lastRefreshMs = System.currentTimeMillis(),
                 isFromLocalCache = false
             )
             updateTrayTooltip()
+            if (includeLevels) persistSnapshot()
         }
     }
 
@@ -629,6 +719,16 @@ class XauDesktopController {
         updateSettings { it.copy(ecoMode4G = !it.ecoMode4G) }
     }
 
+    fun saveWindowGeometry(widthDp: Int, heightDp: Int, maximized: Boolean) {
+        val cur = storage.settings.value
+        val w = widthDp.coerceIn(880, 3840)
+        val h = heightDp.coerceIn(620, 2160)
+        if (cur.windowWidthDp == w && cur.windowHeightDp == h && cur.windowMaximized == maximized) return
+        storage.updateSettings {
+            it.copy(windowWidthDp = w, windowHeightDp = h, windowMaximized = maximized)
+        }
+    }
+
     fun resetDataUsage() = DesktopDataUsageTracker.reset()
 
     fun clearCacheAndRefresh() {
@@ -637,9 +737,66 @@ class XauDesktopController {
         refreshAll(forceSynthesis = true)
     }
 
+    fun analyzePendingNewsOnly() {
+        val apiKey = _uiState.value.settings.geminiApiKey.trim()
+        if (apiKey.isEmpty()) {
+            _uiState.value = _uiState.value.copy(errorMessage = "Configurez votre clé API Gemini dans Réglages.")
+            return
+        }
+        val pending = _uiState.value.articles.filter { !it.isAnalyzed }.take(10)
+        if (pending.isEmpty()) {
+            refreshAll(forceSynthesis = true)
+            return
+        }
+        scope.launch {
+            _uiState.value = _uiState.value.copy(isRefreshing = true, errorMessage = null, statusText = "Analyse IA (${pending.size} dépêches)...")
+            val rawItems = pending.map {
+                com.example.model.RawNewsItem(
+                    id = it.id,
+                    title = it.title,
+                    snippet = it.rawSnippet,
+                    sourceId = it.sourceId,
+                    sourceName = it.sourceName,
+                    url = it.url,
+                    publishedAtEpochMs = it.publishedAtEpochMs
+                )
+            }
+            runCatching { analyzer.analyzeBatch(rawItems, apiKey) }
+                .onSuccess { outputs ->
+                    val outMap = outputs.associateBy { it.id }
+                    val updated = _uiState.value.articles.map { art ->
+                        val a = outMap[art.id] ?: return@map art
+                        art.copy(
+                            summaryFr = a.summaryFr.ifBlank { art.summaryFr },
+                            bias = a.bias,
+                            conviction = a.conviction,
+                            economicReasonFr = a.economicReasonFr,
+                            horizon = a.horizon,
+                            macroFactors = a.macroFactors,
+                            impactScore = a.impactScore,
+                            isAnalyzed = true,
+                            analysisError = null
+                        )
+                    }
+                    _uiState.value = _uiState.value.copy(articles = updated, statusText = "${outputs.size} dépêches analysées par IA")
+                    persistSnapshot()
+                }
+                .onFailure { err ->
+                    _uiState.value = _uiState.value.copy(errorMessage = err.message ?: "Erreur analyse IA", statusText = "Erreur IA")
+                }
+            _uiState.value = _uiState.value.copy(isRefreshing = false)
+        }
+    }
+
     fun dismissError() {
         _uiState.value = _uiState.value.copy(errorMessage = null)
     }
+
+    fun openDataDirectory() {
+        DesktopNotifier.openDirectory(storage.getDataDir())
+    }
+
+    fun hasCrashLog(): Boolean = storage.getCrashLogFile().let { it.exists() && it.length() > 0L }
 
     fun dispose() {
         persistSnapshot(sync = true)

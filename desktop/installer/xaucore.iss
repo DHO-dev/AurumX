@@ -2,7 +2,7 @@
 ; Uses per-user install (no admin error 2502/2503) and clean French wizard.
 
 #define MyAppName "XauCore"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.4"
 #define MyAppPublisher "XauCore"
 #define MyAppExeName "XauCore.exe"
 

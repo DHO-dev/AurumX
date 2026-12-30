@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.aistudio.xauscalp.desktop"
-version = "1.0.2"
+version = "1.0.4"
 
 kotlin {
     jvmToolchain(17)
@@ -40,7 +40,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "XauCore"
-            packageVersion = "1.0.2"
+            packageVersion = "1.0.4"
             // ASCII-only description avoids JDK 17 jpackage/WiX XML corruption on Windows 10
             description = "Terminal analyse fondamentale XAUUSD"
             vendor = "XauCore"

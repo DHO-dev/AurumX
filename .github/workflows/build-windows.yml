@@ -88,7 +88,17 @@ jobs:
           $isccArgs += "desktop/installer/xaucore.iss"
           & $iscc @isccArgs
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed with code $LASTEXITCODE" }
-          Get-ChildItem "desktop/build/installer/*.exe" | Format-Table Name, Length
+          $files = Get-ChildItem "desktop/build/installer/*.exe"
+          $files | Format-Table Name, Length
+          foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            @(
+              "### Installateur Windows : $($f.Name)",
+              "- Taille exacte : **$mb Mo** ($($f.Length) octets)",
+              "- SHA256 : $hash"
+            ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          }
 
       - name: Upload Windows Setup EXE (recommended)
         uses: actions/upload-artifact@v4

@@ -162,4 +162,13 @@ object DesktopNotifier {
             }
         }
     }
+
+    fun openDirectory(dir: File) {
+        runCatching {
+            dir.mkdirs()
+            if (Desktop.isDesktopSupported()) {
+                Desktop.getDesktop().open(dir)
+            }
+        }
+    }
 }

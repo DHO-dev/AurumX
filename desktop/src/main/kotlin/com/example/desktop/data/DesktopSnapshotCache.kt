@@ -19,6 +19,7 @@ import java.io.File
 
 data class CachedDesktopSnapshot(
     val goldQuote: GoldSpotQuote? = null,
+    val quoteMeta: DesktopQuoteMeta = DesktopQuoteMeta(),
     val confluence: MacroConfluenceSnapshot? = null,
     val synthesis: SessionSynthesis? = null,
     val articles: List<NewsArticle> = emptyList(),
@@ -35,6 +36,7 @@ object DesktopSnapshotCache {
     fun save(
         file: File,
         goldQuote: GoldSpotQuote?,
+        quoteMeta: DesktopQuoteMeta = DesktopQuoteMeta(),
         confluence: MacroConfluenceSnapshot?,
         synthesis: SessionSynthesis?,
         articles: List<NewsArticle>,
@@ -45,6 +47,7 @@ object DesktopSnapshotCache {
             root.put("savedAtMs", System.currentTimeMillis())
 
             goldQuote?.let { root.put("goldQuote", encodeGoldQuote(it)) }
+            root.put("quoteMeta", encodeQuoteMeta(quoteMeta))
             confluence?.let { root.put("confluence", encodeConfluence(it)) }
             synthesis?.let { root.put("synthesis", encodeSynthesis(it)) }
 
@@ -72,6 +75,7 @@ object DesktopSnapshotCache {
             val root = JSONObject(file.readText(Charsets.UTF_8))
             val savedAt = root.optLong("savedAtMs", 0L)
             val gold = root.optJSONObject("goldQuote")?.let(::decodeGoldQuote)
+            val meta = root.optJSONObject("quoteMeta")?.let(::decodeQuoteMeta) ?: DesktopQuoteMeta()
             val conf = root.optJSONObject("confluence")?.let(::decodeConfluence)
             val syn = root.optJSONObject("synthesis")?.let(::decodeSynthesis)
 
@@ -89,6 +93,7 @@ object DesktopSnapshotCache {
             }
             CachedDesktopSnapshot(
                 goldQuote = gold,
+                quoteMeta = meta,
                 confluence = conf,
                 synthesis = syn,
                 articles = articles,
@@ -97,6 +102,20 @@ object DesktopSnapshotCache {
             )
         }.getOrNull()
     }
+
+    private fun encodeQuoteMeta(m: DesktopQuoteMeta): JSONObject = JSONObject().apply {
+        m.refClose?.let { put("refClose", it) }
+        put("refSessionDayKey", m.refSessionDayKey)
+        put("refLabelFr", m.refLabelFr)
+        put("hasRealChange", m.hasRealChange)
+    }
+
+    private fun decodeQuoteMeta(o: JSONObject): DesktopQuoteMeta = DesktopQuoteMeta(
+        refClose = o.optDouble("refClose", Double.NaN).takeIf { !it.isNaN() && it > 0.0 },
+        refSessionDayKey = o.optString("refSessionDayKey", ""),
+        refLabelFr = o.optString("refLabelFr", ""),
+        hasRealChange = o.optBoolean("hasRealChange", false)
+    )
 
     private fun encodeGoldQuote(q: GoldSpotQuote): JSONObject = JSONObject().apply {
         put("symbol", q.symbol)
